@@ -140,7 +140,8 @@ Clear and occupied slot-count reduction retain their existing confirmations.
 
 - Node.js 24 or newer and npm 11 or newer. `.nvmrc` selects Node 24 for development
   and CI; use `nvm use` if you have nvm installed.
-- Stable Rust via [rustup](https://rustup.rs/), including Cargo, rustfmt, and Clippy.
+- Stable Rust 1.92 or newer via [rustup](https://rustup.rs/), including Cargo,
+  rustfmt, and Clippy.
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`) or full Xcode,
   with its initial setup and license acceptance completed.
 - **Windows:** Visual Studio Build Tools with **Desktop development with C++**,
@@ -340,11 +341,17 @@ For documentation-only changes, validate changed Markdown formatting, local link
 specification consistency, and `git diff --check`; dependency installs, application
 builds, and native smoke tests are not required. See [AGENTS.md](AGENTS.md).
 
-The [CI workflow](.github/workflows/ci.yml) runs on pushes, pull requests, and manual
-dispatches. Both macOS and Windows jobs check frontend code, Rust formatting,
-Clippy, Rust tests, and compile the desktop app. GitHub-hosted runners supply
+The [CI workflow](.github/workflows/ci.yml) runs on pull requests, pushes to
+`main`, and manual dispatches. Both macOS and Windows jobs check the frontend,
+run rustfmt, Clippy, and Rust tests, then compile the desktop app. Runners supply
 Xcode or MSVC/Windows SDK/WebView2. CI does not launch the GUI, validate native
 workflows, publish a release, or install an app on your machine.
+
+[CodeQL](.github/workflows/codeql.yml) scans Rust, JavaScript/TypeScript, and
+GitHub Actions on pull requests into `main`, pushes to `main`, a weekly schedule,
+and manual dispatches. Dependency-only pull requests run the same checks.
+[Dependabot](.github/dependabot.yml) checks npm, Cargo, and GitHub Actions weekly.
+Keep action references pinned to full upstream commit SHAs when updating workflows.
 
 ## Exact macOS manual testing
 
