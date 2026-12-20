@@ -140,7 +140,8 @@ Clear and occupied slot-count reduction retain their existing confirmations.
 
 - Node.js 24 or newer and npm 11 or newer. `.nvmrc` selects Node 24 for development
   and CI; use `nvm use` if you have nvm installed.
-- Stable Rust via [rustup](https://rustup.rs/), including Cargo, rustfmt, and Clippy.
+- Stable Rust 1.92 or newer via [rustup](https://rustup.rs/), including Cargo,
+  rustfmt, and Clippy.
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`) or full Xcode,
   with its initial setup and license acceptance completed.
 - **Windows:** Visual Studio Build Tools with **Desktop development with C++**,
