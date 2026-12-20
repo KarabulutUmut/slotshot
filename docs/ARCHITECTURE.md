@@ -155,8 +155,12 @@ Test one/multiple PNGs with Finder/Explorer, ChatGPT, and common file-accepting 
 Multiple-file acceptance is destination-dependent. No destination matrix is claimed
 until those native tests have been observed.
 
-`rfd` 0.17.2 supplies only native folder dialogs (Linux features disabled); no
-frontend filesystem/dialog permission is granted. `tempfile` supplies cross-platform
+`rfd` 0.18.0 supplies the native export folder picker with Linux features disabled.
+On Intel Macs, `build.rs` weak-links the macOS 11 `UniformTypeIdentifiers`
+framework used by `rfd` for save filters. The folder picker does not use those
+filters.
+
+The frontend has no filesystem or dialog permission. `tempfile` supplies cross-platform
 atomic replacement and private staging files, already present transitively. No new
 npm runtime package is needed; arboard and its unused clipboard dependencies are
 removed.
