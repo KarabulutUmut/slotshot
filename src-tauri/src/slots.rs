@@ -181,15 +181,22 @@ pub async fn configure_exports(
 fn finish_drag(
     lease: &Mutex<Option<Operation>>,
     sender: &tauri::async_runtime::Sender<Result<String, String>>,
-    result: Result<drag::DragResult, String>,
+    result: drag::Result<drag::DragResult>,
 ) {
     if let Ok(mut guard) = lease.lock() {
         guard.take();
     }
-    let _ = sender.try_send(result.map(|outcome| match outcome {
-        drag::DragResult::Dropped => "Files offered to destination.".into(),
-        drag::DragResult::Cancel => "Drag cancelled or rejected.".into(),
-    }));
+    let message = match result {
+        Ok(drag::DragResult::Dropped) => Ok("Files offered to destination.".into()),
+        Ok(drag::DragResult::Cancel) => Ok("Drag cancelled or rejected.".into()),
+        // drag 2.2 includes the managed source path in this error's display text.
+        #[cfg(windows)]
+        Err(drag::Error::InvalidShellPath(_)) => {
+            Err("Windows could not resolve a selected screenshot for dragging.".into())
+        }
+        Err(error) => Err(format!("Could not start native file drag: {error}")),
+    };
+    let _ = sender.try_send(message);
 }
 
 #[tauri::command]
@@ -232,11 +239,7 @@ pub async fn drag_slots(
                 },
             );
             if let Err(e) = result {
-                finish_drag(
-                    &lease,
-                    &sender,
-                    Err(format!("Could not start native file drag: {e}")),
-                );
+                finish_drag(&lease, &sender, Err(e));
             }
         })
         .map_err(|e| format!("Could not schedule native file drag: {e}"))?;
@@ -252,7 +255,7 @@ mod tests {
     #[test]
     fn native_drag_error_and_cancellation_release_sources_and_reach_caller() {
         for result in [
-            Err("Could not start native file drag: unsupported handle".into()),
+            Err(drag::Error::UnsupportedWindowHandle),
             Ok(drag::DragResult::Cancel),
             Ok(drag::DragResult::Dropped),
         ] {
@@ -267,6 +270,23 @@ mod tests {
             assert!(lease.lock().unwrap().is_none());
             assert!(state.begin().is_ok());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_shell_path_releases_drag_without_exposing_the_source() {
+        let state = SlotState::default();
+        let lease = Mutex::new(Some(state.begin().unwrap()));
+        let (sender, mut receiver) = tauri::async_runtime::channel(1);
+        let error =
+            drag::Error::InvalidShellPath(r"C:\test-profile\slots-v1\image-test.png".into());
+        finish_drag(&lease, &sender, Err(error));
+
+        let message = receiver.try_recv().unwrap().unwrap_err();
+        assert!(message.contains("Windows"));
+        assert!(!message.contains("test-profile"));
+        assert!(!message.contains("image-test.png"));
+        assert!(state.begin().is_ok());
     }
 
     #[test]

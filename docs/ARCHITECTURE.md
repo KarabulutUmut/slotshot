@@ -148,7 +148,8 @@ transfer mechanism is used; there are no system clipboard Copy/Paste operations.
 Cancellation/rejection/error is reported and sources remain internal.
 
 On Windows, drag 2.2 converts verbatim paths for the shell and returns
-`InvalidShellPath` if a file cannot be resolved to a shell item. Slotshot still
+`InvalidShellPath` if a file cannot be resolved to a shell item. Rust reports
+that failure without exposing the managed PNG path to the webview. Slotshot
 validates every source before starting a drag and releases the operation guard
 on startup errors. Tauri 2.13 and drag 2.2 share GTK 0.19 on Linux and BSD.
 The macOS and Windows builds do not include GTK or GLib.
