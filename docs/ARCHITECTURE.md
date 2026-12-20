@@ -226,11 +226,13 @@ and focus the same webview without a storage reload. Closing prevents native
 window destruction and hides the picker; explicit Quit and normal OS quit destroy
 overlays and exit. The normal Dock/taskbar and native effects remain intact.
 
-The official `tauri-plugin-single-instance` 2.5.4 initializes first, before storage
-opens, and routes subsequent launches to the existing picker. macOS Dock reopen uses
-the same guarded open action. The OS file lock remains a separate storage safety
-boundary. `--background` sets initial visibility before native window creation;
-ordinary launch shows the picker. No autostart dependency or setting is installed.
+The official `tauri-plugin-single-instance` 2.5.5 initializes first, before storage
+opens, and routes subsequent launches to the existing picker. The plugin holds
+the instance lock through Slotshot’s `RunEvent::Exit` handler and releases it
+during Tauri cleanup. macOS Dock reopen uses the same guarded open action.
+The OS file lock protects slot storage independently. `--background` sets initial
+visibility before native window creation. An ordinary launch shows the picker.
+No autostart dependency or setting is installed.
 
 Native capture acquires the operation lease synchronously before asynchronous
 dispatch. Preparation checks export setup only, independent of slot occupancy or
