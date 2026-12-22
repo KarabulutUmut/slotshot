@@ -260,12 +260,11 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             .clone()
     };
     TrayIconBuilder::with_id("slotshot")
-        .icon(icon)
-        .icon_as_template(cfg!(target_os = "macos"))
+        // Tauri applies template rendering on macOS and keeps the color icon on Windows.
+        .icon_templated(icon)
         .tooltip("Slotshot")
         .menu(&menu(app)?)
-        // macOS status items do not support right-click menus independently;
-        // left click opens the minimal menu for immediate access. Windows left click opens the picker.
+        // Left click opens the menu on macOS and the picker on Windows.
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| dispatch(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {

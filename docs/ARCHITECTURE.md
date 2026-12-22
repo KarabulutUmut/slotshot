@@ -139,13 +139,20 @@ and exact native tests. Historical capture details remain in Git history and PR 
 
 ## Native drag and window effects
 
-[CrabNebula drag-rs](https://github.com/crabnebula-dev/drag-rs), pinned to 2.1.1,
+[CrabNebula drag-rs 2.2.0](https://github.com/crabnebula-dev/drag-rs/releases/tag/drag-v2.2.0)
 is called directly from Rust on the main thread. This avoids the plugin’s generic
 frontend arbitrary-path API and an extra npm dependency. One `DragItem::Files`
 contains validated occupied-slot PNG paths; a bounded thumbnail supplies the icon.
 `DragMode::Copy` maps to NSDragOperationCopy / DROPEFFECT_COPY. Only the OS file
 transfer mechanism is used; there are no system clipboard Copy/Paste operations.
 Cancellation/rejection/error is reported and sources remain internal.
+
+On Windows, drag 2.2 converts verbatim paths for the shell and returns
+`InvalidShellPath` if a file cannot be resolved to a shell item. Rust reports
+that failure without exposing the managed PNG path to the webview. Slotshot
+validates every source before starting a drag and releases the operation guard
+on startup errors. Tauri 2.13 and drag 2.2 share GTK 0.19 on Linux and BSD.
+The macOS and Windows builds do not include GTK or GLib.
 
 Native drag initialization/completion differs: macOS completes asynchronously;
 Windows DoDragDrop runs a modal OS loop. The guard survives both. If an OS callback
@@ -169,7 +176,7 @@ Task 003B.4 finalizes the user-approved Liquid Glass Regular material. Before na
 window creation, the macOS-only block in `lib.rs` overrides the main window's
 Tauri `WindowEffectsConfig` in both debug and release: `LiquidGlassRegular`, then
 `HudWindow` fallback, active HUD state, radius 12, and RGBA(20,24,32,28) native tint.
-Tauri 2.12.5 applies Regular on macOS 26+ and falls back to HUD on older macOS
+Tauri 2.13.1 applies Regular on macOS 26+ and falls back to HUD on older macOS
 (the HUD material requires 10.14+). `state` does not affect Liquid Glass;
 interactive glass is not enabled. This uses the already-locked transitive
 window-vibrancy 0.8.1 integration, without new libraries or effect IPC permissions.
@@ -182,8 +189,8 @@ surface when WebKit reports `prefers-reduced-transparency`. No polling is added.
 The development selector, synthetic previews, temporary commands and grants, and
 separate evaluation document are removed. No screenshot-storage migration occurs.
 
-In locked Tauri 2.12.5, the retained `macos-private-api` flag is a no-op (since
-[Tauri 2.12.1](https://v2.tauri.app/release/tauri/v2.12.1/)); Wry 0.57.0 still uses
+In Tauri 2.13.1, the retained `macos-private-api` flag remains a no-op (since
+[Tauri 2.12.1](https://v2.tauri.app/release/tauri/v2.12.1/)). Wry 0.58.2 still uses
 the private WebKit `drawsBackground` KVC key for transparency. Removing the flag
 alone is insufficient for a Mac App Store API audit. Native
 [`NSGlassEffectView`](https://developer.apple.com/documentation/appkit/nsglasseffectview)
