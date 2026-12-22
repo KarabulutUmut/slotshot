@@ -350,8 +350,17 @@ workflows, publish a release, or install an app on your machine.
 [CodeQL](.github/workflows/codeql.yml) scans Rust, JavaScript/TypeScript, and
 GitHub Actions on pull requests into `main`, pushes to `main`, a weekly schedule,
 and manual dispatches. Dependency-only pull requests run the same checks.
-[Dependabot](.github/dependabot.yml) checks npm, Cargo, and GitHub Actions weekly.
 Keep action references pinned to full upstream commit SHAs when updating workflows.
+
+[Dependabot](.github/dependabot.yml) checks npm, Cargo, and GitHub Actions weekly.
+It groups minor and patch updates for Tauri separately from routine updates in
+each package manager. Security updates remain independent.
+
+Review `npm-tauri` and `cargo-tauri` together. Keep the major and minor versions
+of [`@tauri-apps/api` and the Rust `tauri` crate](https://v2.tauri.app/develop/updating-dependencies/)
+aligned. Check `drag` for compatible GTK bindings when updating Tauri. If either
+side would break the build alone, combine the compatible changes in one PR with
+both lockfiles. Verify the merged versions before closing superseded PRs.
 
 ## Exact macOS manual testing
 
