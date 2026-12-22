@@ -49,10 +49,17 @@ Source generations therefore remain stable while offered to another application.
 Rust validates 1–10 counts, occupied unique IDs, revisions, metadata versions,
 bounded dimensions, and generation basenames. Managed metadata/images must be
 regular files, not symlinks; source canonical paths must stay in the managed root.
-Invalid metadata stops loading without sweeping files. Missing/unreadable sources
+Malformed metadata stops loading without sweeping files. Missing/unreadable sources
 show a warning and can be restored or explicitly cleared. Export directories are
 canonicalized and rejected inside managed image/config storage, including symlink
 aliases; export destination checks repeat on use.
+
+**Missing manifest risk.** A missing `manifest.json` currently opens as five
+empty slots, even if managed PNGs remain. Reconciliation on startup or Reload
+can then delete the originals and thumbnails as unreferenced. This was reproduced
+before and after the Tauri upgrade. Stage 3 should prevent that cleanup when
+managed files remain without a manifest, while preserving first run on an empty
+store. Test only with disposable data.
 
 Replacement writes a new full PNG and a maximum 320×240 thumbnail to unique
 immutable generations. `tempfile` stages on the same filesystem, syncs content,
@@ -90,6 +97,13 @@ future OS compatibility needs validation. macOS-only Core Graphics permission
 checks and AppKit window levels are platform-gated. `image` handles PNG/cropping;
 `serde`/`serde_json` provide typed metadata/IPC; Tokio’s time feature bounds overlay
 initialization on Tauri’s existing runtime.
+
+Check framework load commands when updating XCap. The macOS binaries target
+10.13 on Intel and 11.0 on Apple Silicon. Runtime support on older systems
+still needs native validation. The [XCap 0.10.2 candidate](https://github.com/KarabulutUmut/slotshot/pull/21)
+at `2c75d8c` linked ScreenCaptureKit as a required framework in both debug and
+release on both architectures. [Apple introduced it in macOS 12.3](https://developer.apple.com/videos/play/wwdc2023/10136/).
+This can prevent launch on older systems even when the app never requests HDR.
 
 Selection precedes capture. Startup prewarms one hidden transparent WebView per
 connected display without requesting screen permission or acquiring pixels.
