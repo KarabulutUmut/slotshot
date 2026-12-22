@@ -1,7 +1,7 @@
 # Working on Slotshot
 
 - Read README.md, docs/PRODUCT.md, docs/ARCHITECTURE.md, and docs/DESIGN.md before changing behavior. Implement only the requested task.
-- Use the primary local repository at ~/Developer/Screenshot. Do not create or
+- Use the primary checkout at `~/Developer/slotshot` on this Mac. Do not create or
   use additional Git worktrees or isolated project checkouts unless explicitly
   requested. Develop sequentially through regular feature branches in the primary
   checkout. If the current execution environment is a separate worktree, stop and
@@ -29,6 +29,8 @@
 - Add focused tests with new behavior, particularly selection rules, persistence,
   and OS error handling. Do not add placeholder tests just to claim coverage.
 - Smoke-test relevant UI and native workflows on both platforms when possible.
+  Use disposable app data, settings, exports, and synthetic images. Changing the
+  export folder alone does not isolate slot storage. See the [startup risk](docs/ARCHITECTURE.md#storage-and-recovery).
   Report missing prerequisites and unverified behavior honestly.
 - Update docs when scope or setup changes. Use conventional commits, preserve
   existing work and remotes, and never commit generated output or private data.

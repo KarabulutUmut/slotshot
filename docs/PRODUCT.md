@@ -89,4 +89,5 @@ The native menu bar/notification menu contains Open Slotshot, Store in Slot, Sav
 Device, Settings, and Quit Slotshot. macOS icon click opens its menu; Windows left
 click opens the picker and right click opens the menu.
 
-Editing, annotations, installers, signed releases, and updates remain future work.
+Installation and updates are manual. Automatic updates, editing, annotations,
+installers and signed distribution are outside the current scope.

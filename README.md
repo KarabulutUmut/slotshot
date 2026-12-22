@@ -1,10 +1,12 @@
 # Slotshot
 
-A local screenshot utility for macOS and Windows, built with Tauri 2, Rust,
-React, TypeScript, Vite, and plain CSS. No server, accounts, database, analytics,
-or cloud services. There are no downloadable releases yet.
+A local screenshot utility for macOS and Windows. Both platforms share one
+Rust/Tauri 2 backend and one React/TypeScript frontend with Vite and plain CSS.
+Slotshot works offline without a server, accounts, database, telemetry,
+or cloud services. Installation and updates are manual. There is no automatic
+updater or downloadable release.
 
-## Current application — Task 004.1
+## Current application
 
 - **Store in Slot:** capture a region first, then click any numbered slot in the
   existing picker’s **Choose a slot** mode. One click immediately replaces an
@@ -81,6 +83,13 @@ twice. First-run export setup still precedes capturing.
 
 ## Native validation and limitations
 
+**Known risk of data loss.** If `manifest.json` is missing while managed PNGs
+remain, startup or Reload can delete them. This predates the Tauri 2.13 upgrade.
+Keep Slotshot closed if you suspect a missing manifest. Use a disposable OS
+account with separate app data, settings and exports for native testing.
+Changing only the export folder leaves slot storage shared.
+See [storage and recovery](docs/ARCHITECTURE.md#storage-and-recovery).
+
 Transparent region overlays appear over the live desktop before screen acquisition.
 On release, every overlay is hidden on the native UI thread, then XCap captures
 only the selected rectangle at native resolution. No screen images are cached.
@@ -139,7 +148,8 @@ Clear and occupied slot-count reduction retain their existing confirmations.
 ## Prerequisites
 
 - Node.js 24 or newer and npm 11 or newer. `.nvmrc` selects Node 24 for development
-  and CI; use `nvm use` if you have nvm installed.
+  and CI. Run `nvm use` if you have nvm installed. The lockfile supplies TypeScript
+  and the Tauri CLI through `npm ci`.
 - Stable Rust 1.92 or newer via [rustup](https://rustup.rs/), including Cargo,
   rustfmt, and Clippy.
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`) or full Xcode,
@@ -150,28 +160,32 @@ Clear and occupied slot-count reduction retain their existing confirmations.
 
 Follow the official [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
 for installation and platform details. These tools can be substantial downloads
-and are not installed by this repository. Minimum supported OS versions will be
-confirmed through native runtime validation; capture APIs are now selected. Linux and mobile
-are outside the current product scope.
+and are not installed by this repository. Minimum OS versions still need
+native testing. Linux and mobile are outside the current product scope.
 
-## Install and develop
+## Set up the checkout
+
+For a new checkout, clone the repository and install its locked dependencies.
+For an existing checkout, run `npm ci` from the repository root.
 
 ```sh
 git clone https://github.com/KarabulutUmut/slotshot.git
 cd slotshot
 npm ci
-npm run app:test:mac
 ```
 
-On macOS, use the canonical workflow below. On Windows, use `npm run tauri -- dev`
-after `npm ci`; Tauri starts Vite and opens the native desktop window.
+Use [checks and builds](#checks-and-builds) to validate without launching or
+installing Slotshot. For hands-on testing, follow the
+[isolation precautions](#native-validation-and-limitations) first. On Windows,
+`npm run tauri -- dev` starts Vite and opens the native desktop window.
 The initial Rust build downloads and compiles
 native dependencies and may take several minutes. Missing `cargo` or `rustc`
 means Rust must be installed and available on your terminal's PATH.
 
 ### One macOS testing app
 
-After `npm ci`, run this from `~/Developer/Screenshot` for every native test:
+Run the following command from the repository root only when you intend to
+**replace and launch** the test account's `~/Applications/Slotshot.app`.
 
 ```sh
 npm run app:test:mac
@@ -213,9 +227,10 @@ Verify the canonical bundle before removing a leftover update directory. An empt
 process check before manual removal. Legacy `.slotshot-previous-*` and
 `.slotshot-staging-*` directories are never automatically swept: inspect their
 contents, ownership, identifier, and process use first. Unknown files and linked
-paths are refused. No screenshot slots, preferences, exports, certificates,
-Keychain identities, or TCC permissions are deleted. The identifier and signing
-identity selection are unchanged, preserving the existing application-data path.
+paths are refused. The installer does not delete screenshot slots, preferences,
+exports, certificates, Keychain identities, or TCC permissions. The app keeps
+the same identifier and data path, so the [startup risk](#native-validation-and-limitations)
+still applies when the script launches it.
 
 The script selects the sole valid **Apple Development** identity in your keychain.
 Inspect identities with `security find-identity -v -p codesigning`. If there are
@@ -292,7 +307,7 @@ thumbnail, metadata, and preferences byte-for-byte, and capture succeeded again
 local and are not committed. This verifies this Mac's workflow, not Windows,
 other display configurations, ad-hoc permission retention, or certificate renewal.
 
-For the **frontend preview only**, without Rust:
+### Frontend preview without Rust
 
 ```sh
 npm ci
@@ -312,7 +327,7 @@ npm run build
 ```
 
 `check` runs TypeScript on the frontend and Vite configuration, ESLint with zero
-warnings allowed, and Prettier verification. `build` checks types and creates
+warnings allowed, Node tests and Prettier verification. `build` checks types and creates
 production frontend assets in `dist/`. Use `npm run format` to format supported
 files; Rust uses rustfmt separately.
 
@@ -325,12 +340,15 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 npm run tauri -- build --debug --no-bundle -- --locked
 ```
 
-`npm run check` also runs selection and macOS workflow safety tests using Node’s built-in test runner.
+`npm test` covers selection, layout, shortcuts and macOS workflow safety.
 `cargo test` covers capture coordinates/readiness, slot lifecycle/recovery, exports,
 trusted drag inputs, symlinks, and operation locking. The final command
 compiles a debug desktop executable without packaging or signing. For a local
 release build, use `npm run tauri -- build --no-bundle -- --locked`; signed distribution
-and installers are future work. Build output is under `src-tauri/target/`.
+and installers are outside the current scope. By default the local release
+executable is `src-tauri/target/release/slotshot` on macOS and
+`src-tauri/target/release/slotshot.exe` on Windows. These commands do not
+install or launch the app.
 
 `package-lock.json` and `src-tauri/Cargo.lock` pin npm and Rust dependencies.
 Use `npm ci` and `--locked` for native checks/builds so validation cannot silently
@@ -350,6 +368,8 @@ workflows, publish a release, or install an app on your machine.
 [CodeQL](.github/workflows/codeql.yml) scans Rust, JavaScript/TypeScript, and
 GitHub Actions on pull requests into `main`, pushes to `main`, a weekly schedule,
 and manual dispatches. Dependency-only pull requests run the same checks.
+Merging into `main` requires both desktop jobs and all three CodeQL jobs on
+an up-to-date branch with review conversations resolved.
 Keep action references pinned to full upstream commit SHAs when updating workflows.
 
 [Dependabot](.github/dependabot.yml) checks npm, Cargo, and GitHub Actions weekly.
@@ -362,35 +382,61 @@ aligned. Check `drag` for compatible GTK bindings when updating Tauri. If either
 side would break the build alone, combine the compatible changes in one PR with
 both lockfiles. Verify the merged versions before closing superseded PRs.
 
-## Exact macOS manual testing
+## Native acceptance after Stage 4
 
-1. From `~/Developer/Screenshot`, run `npm ci` once after dependency changes, then
-   `npm run app:test:mac`. Use only `~/Applications/Slotshot.app`; the bundle tests
-   production assets/CSP. Quit alternate Slotshot instances first; the storage
-   lock deliberately rejects a second instance.
+Personal testing is deferred until after Stage 4. The isolated Tauri 2.13 macOS
+session used synthetic files without Screen Recording access. Real region
+capture, physical drag transfers and global shortcut delivery remain unverified
+on that build. Earlier measurements above refer to earlier builds.
+
+Repeat the following checks on macOS and Windows with disposable data before
+adopting the app. Record the OS, hardware, displays and receiving app versions.
+
+- Start normally and with `--background`. Check focus, a second launch, hiding
+  the picker, tray actions, Quit, immediate relaunch and shortcut release.
+  Test all three shortcuts from another app, reassignment, conflicts and Escape.
+- On Apple Silicon and Intel, check Screen Recording denial and grant persistence,
+  Dock reopen, menu contrast and Control-click, and older macOS window effects.
+- On Windows, check WebView2 focus, Alt+Tab, Acrylic fallback, tray left/right
+  clicks, fractional DPI, long paths and rejected drops. A shell error must
+  keep managed paths private. Try folder names with spaces and non-ASCII text
+  on both systems, including cancellation and focus restoration.
+
+### Capture, storage and transfer checklist
+
+1. From the repository root in the test account, run `npm ci` after dependency
+   changes. On macOS, quit alternate builds and use `npm run app:test:mac` for
+   the signed test bundle with production assets and CSP. On Windows, follow
+   [the native development instructions](#set-up-the-checkout).
 2. On first run, choose **Use Pictures** or **Choose Folder…**. Cancel the folder
    dialog once and verify setup stays open. Open Settings, change folder, and
    change the slot count from 5 to 10 and back while empty.
 3. Prepare non-private colored shapes/text in another window. Click **Store in
    Slot**, drag a region and release, then click an empty slot in **Choose a slot**.
-   Grant Screen Recording access to the canonical app if requested; follow the
-   recovery procedure above for an older grant. Inspect pixel dimensions/sharpness.
+   On macOS, grant Screen Recording access to the test account's canonical
+   app if requested. Inspect pixel dimensions, sharpness and focus restoration.
 4. Start Store again with every slot occupied. Escape during region selection,
    then repeat and Escape during destination selection; existing files must remain.
    Repeat using Cancel. Complete capture and click an occupied disposable test slot
    once: no confirmation or second click. Verify its previous PNG/thumbnail are
    deleted after commit. Test keys 1–9, 0 for slot 10, arrows and Enter/Space.
 5. Populate slots 2 and 5. Test plain click, Shift ranges in both directions,
-   Cmd individual toggles, dragging an already selected group, and keyboard access.
+   individual toggles (Cmd on macOS, Ctrl on Windows), dragging an already
+   selected group, and keyboard access.
    Resize narrow/wide; verify every configured slot and both toolbar buttons remain
    accessible. No thumbnail context menu or reordering should appear.
-6. Save selected slots twice. Open the reported export PNGs in Preview and check
-   content, sharpness, colors, dimensions, and distinct filenames. Capture with
-   Save to Device; it must create an independent export without populating a slot.
-7. Drag one screenshot, then a group, to Finder, ChatGPT, and another file-accepting
-   app available locally. Record app/OS versions and single/multiple-file outcomes.
-   Escape a drag and try a rejected destination. Internal sources must remain
-   present; Clear/replacement/count changes must be blocked until drag ends.
+6. Save selected slots twice. Open the PNGs in a local image viewer and check
+   content, sharpness, colors, dimensions and distinct filenames. Capture with
+   Save to Device and confirm an independent export without populating a slot.
+   Repeat from the tray and shortcuts with the picker hidden or minimized.
+   Check focus and visibility after a successful capture and after Escape.
+7. Drag one synthetic screenshot, then a group, to Finder or Explorer and a
+   second local file receiver. Verify file count, PNG contents and dimensions.
+   Cancel with Escape and try a rejected destination. Internal sources must
+   remain intact. Check that Clear, replacement and resizing the slot count
+   are blocked during a drag and work again afterward. Retry the drag.
+   Track ChatGPT desktop as a separate receiver check. Leave it pending if
+   testing would send or upload a file.
 8. Reduce the count to 3 while slot 5 is occupied. Cancel first: count and files
    stay intact. Confirm next: slot 5’s PNG and thumbnail must disappear. Increase
    to 5 again: slot 5 must be empty. Clear selected occupied slots after confirming.
@@ -403,12 +449,13 @@ both lockfiles. Verify the merged versions before closing superseded PRs.
     displays above/left of primary and mixed scaling. A 100-point region on a 2×
     capture should be 200 pixels. Inspect for clipping or captured overlay UI.
     Reconfigure displays only between captures. Check recovery after closing an overlay.
-11. In a disposable account/folder, test unavailable/unwritable exports, disk/write
+11. In the disposable account, test unavailable/unwritable exports, disk/write
     errors, interrupted writes, and cleanup retry. Errors must be visible, existing
-    slots/exports preserved, and partial exports removed. Revoke screen permission,
-    quit/reopen, and verify an actionable error and usable picker, then restore it.
-12. Quit Slotshot when done. Repeat relevant capture, storage, export, selection,
-    and drag tests on Windows; a Windows CI build does not validate them.
+    slots/exports preserved, and partial exports removed. Test permission
+    denial only in the isolated account. Check for an actionable error and a
+    usable picker after reopening.
+12. Quit Slotshot when done. Confirm no duplicate processes or windows remain
+    and no global shortcut is still active.
 
 ## Contributing and license
 
