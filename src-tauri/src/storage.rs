@@ -15,7 +15,7 @@ use crate::export;
 type Result<T> = std::result::Result<T, String>;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub token: String,
@@ -23,7 +23,7 @@ pub struct Entry {
     pub height: u32,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     version: u8,
@@ -59,6 +59,7 @@ pub struct Store {
     config: PathBuf,
     default_directory: PathBuf,
     manifest: Manifest,
+    persisted: bool,
     settings: Settings,
     _lock: File,
 }
@@ -134,6 +135,13 @@ fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= 64 && token.bytes().all(|c| c.is_ascii_digit() || c == b'-')
 }
 
+fn managed_token(name: &str) -> Option<&str> {
+    name.strip_prefix("image-")
+        .or_else(|| name.strip_prefix("thumb-"))?
+        .strip_suffix(".png")
+        .filter(|token| valid_token(token))
+}
+
 impl Store {
     pub fn open(root: PathBuf, config: PathBuf, default_directory: PathBuf) -> Result<Self> {
         let root = directory(&root)?;
@@ -155,31 +163,61 @@ impl Store {
             "Local slots are open in another Slotshot instance. Close it and retry.".to_string()
         })?;
 
-        let manifest = read_json(&root.join("manifest.json"))?.unwrap_or(Manifest {
-            version: 1,
-            revision: 0,
-            slots: vec![None; 5],
-        });
         let settings = read_json(&config.join("settings.json"))?.unwrap_or(Settings {
             version: 1,
             ..Settings::default()
         });
-        let store = Self {
+        if settings.version != 1 {
+            return Err("Unsupported local storage version. No files were removed.".into());
+        }
+        let mut store = Self {
             root,
             config,
             default_directory,
-            manifest,
+            manifest: Manifest {
+                version: 1,
+                revision: 0,
+                slots: vec![None; 5],
+            },
+            persisted: false,
             settings,
             _lock: lock,
         };
-        if store.manifest.version != 1 || store.settings.version != 1 {
+        store.reload()?;
+        Ok(store)
+    }
+
+    fn read_manifest(&self, pending: Option<&str>) -> Result<Option<Manifest>> {
+        const MISSING: &str = "Slot information is unavailable because manifest.json is missing. \
+            Files were preserved. Restore the original manifest and choose Reload.";
+        const UNREADABLE: &str = "Slot information could not be read. Files were preserved. \
+            Restore access or the original manifest and choose Reload.";
+        let Some(manifest) =
+            read_json::<Manifest>(&self.root.join("manifest.json")).map_err(|_| UNREADABLE)?
+        else {
+            if self.persisted {
+                return Err(MISSING.into());
+            }
+            // Only a new store can lack metadata. At its first commit, the
+            // generation just written by this assignment is already on disk.
+            for entry in fs::read_dir(&self.root).map_err(|_| UNREADABLE)? {
+                let name = entry.map_err(|_| UNREADABLE)?.file_name();
+                if let Some(token) = managed_token(&name.to_string_lossy())
+                    && Some(token) != pending
+                {
+                    return Err(MISSING.into());
+                }
+            }
+            return Ok(None);
+        };
+        if manifest.version != 1 {
             return Err("Unsupported local storage version. No files were removed.".into());
         }
-        if !(1..=10).contains(&store.manifest.slots.len()) {
+        if !(1..=10).contains(&manifest.slots.len()) {
             return Err("Invalid persisted slot count. No files were removed.".into());
         }
         let mut tokens = HashSet::new();
-        for entry in store.manifest.slots.iter().flatten() {
+        for entry in manifest.slots.iter().flatten() {
             if !valid_token(&entry.token)
                 || !tokens.insert(&entry.token)
                 || entry.width == 0
@@ -189,7 +227,24 @@ impl Store {
                 return Err("Invalid persisted slot assignment. No files were removed.".into());
             }
         }
-        Ok(store)
+        Ok(Some(manifest))
+    }
+
+    pub fn reload(&mut self) -> Result<()> {
+        if let Some(manifest) = self.read_manifest(None)? {
+            self.manifest = manifest;
+            self.persisted = true;
+        }
+        Ok(())
+    }
+
+    fn ensure_current(&self, pending: Option<&str>) -> Result<()> {
+        if self.read_manifest(pending)?.as_ref() != self.persisted.then_some(&self.manifest) {
+            return Err(
+                "Slot information changed on disk. Files were preserved. Choose Reload.".into(),
+            );
+        }
+        Ok(())
     }
 
     fn path(&self, token: &str, thumbnail: bool) -> PathBuf {
@@ -231,6 +286,7 @@ impl Store {
     }
 
     pub fn reconcile(&self) -> Result<()> {
+        self.ensure_current(None)?;
         let retained: HashSet<_> = self
             .manifest
             .slots
@@ -244,12 +300,8 @@ impl Store {
                 let entry = entry.map_err(error)?;
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                let managed = name
-                    .strip_prefix("image-")
-                    .or_else(|| name.strip_prefix("thumb-"))
-                    .and_then(|n| n.strip_suffix(".png"))
-                    .is_some_and(valid_token);
-                if (name.starts_with(".stage-") || (dir == &self.root && managed))
+                if (name.starts_with(".stage-")
+                    || (dir == &self.root && managed_token(&name).is_some()))
                     && !retained.contains(&entry.path())
                     && let Err(e) = fs::remove_file(entry.path())
                 {
@@ -267,7 +319,8 @@ impl Store {
         }
     }
 
-    fn commit(&mut self, mut next: Manifest) -> Result<()> {
+    fn commit(&mut self, mut next: Manifest, pending: Option<&str>) -> Result<()> {
+        self.ensure_current(pending)?;
         next.revision = self
             .manifest
             .revision
@@ -278,6 +331,7 @@ impl Store {
             &serde_json::to_vec(&next).map_err(error)?,
         )?;
         self.manifest = next;
+        self.persisted = true;
         sync_directory(&self.root)?;
         self.reconcile()
     }
@@ -335,11 +389,11 @@ impl Store {
         sync_directory(&self.root)?;
         let mut next = self.manifest.clone();
         next.slots[index] = Some(Entry {
-            token,
+            token: token.clone(),
             width: image.width(),
             height: image.height(),
         });
-        self.commit(next)?;
+        self.commit(next, Some(&token))?;
         Ok(index + 1)
     }
 
@@ -373,6 +427,7 @@ impl Store {
         let path = self.path(&entry.token, true);
         // Missing derivatives can be regenerated; a symlink is an error, never followed.
         if !path.try_exists().map_err(error)? {
+            self.ensure_current(None)?;
             let original = self.trusted_file(&entry.token, false)?;
             let thumbnail = image::open(original)
                 .map_err(error)?
@@ -392,7 +447,7 @@ impl Store {
         for id in ids {
             next.slots[id - 1] = None;
         }
-        self.commit(next)
+        self.commit(next, None)
     }
 
     pub fn resize(&mut self, count: usize, revision: u64, confirmed: bool) -> Result<()> {
@@ -407,7 +462,7 @@ impl Store {
         }
         let mut next = self.manifest.clone();
         next.slots.resize(count, None);
-        self.commit(next)
+        self.commit(next, None)
     }
 
     pub fn configure(&mut self, destination: PathBuf) -> Result<()> {
@@ -472,14 +527,17 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{collections::BTreeMap, ffi::OsString};
 
-    fn open(temp: &tempfile::TempDir) -> Store {
+    fn try_open(temp: &tempfile::TempDir) -> Result<Store> {
         Store::open(
             temp.path().join("data"),
             temp.path().join("config"),
             temp.path().join("pictures"),
         )
-        .unwrap()
+    }
+    fn open(temp: &tempfile::TempDir) -> Store {
+        try_open(temp).unwrap()
     }
     fn image(color: u8) -> RgbaImage {
         RgbaImage::from_pixel(640, 480, image::Rgba([color, 20, 30, 255]))
@@ -490,6 +548,142 @@ mod tests {
             .map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|e| e == "png"))
             .collect()
+    }
+
+    fn snapshot(root: &Path) -> BTreeMap<OsString, Vec<u8>> {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name() != "store.lock")
+            .map(|entry| (entry.file_name(), fs::read(entry.path()).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn missing_manifest_preserves_every_generation_across_restarts() {
+        for keep in ["", "image-", "thumb-"] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut store = open(&temp);
+            for id in [1, 3, 5] {
+                store
+                    .assign(Some(id), store.manifest.revision, &image(id as u8))
+                    .unwrap();
+            }
+            for file in files(&store) {
+                if !file
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(keep)
+                {
+                    fs::remove_file(file).unwrap();
+                }
+            }
+            let root = store.root.clone();
+            fs::remove_file(root.join("manifest.json")).unwrap();
+            let before = snapshot(&root);
+            assert_eq!(before.len(), if keep.is_empty() { 6 } else { 3 });
+            drop(store);
+            for _ in 0..2 {
+                let result = try_open(&temp).and_then(|store| store.reconcile());
+                let after = snapshot(&root);
+                assert_eq!(after.len(), before.len());
+                assert!(after == before);
+                assert!(result.unwrap_err().contains("preserved"));
+            }
+        }
+    }
+
+    #[test]
+    fn assignment_before_first_view_cannot_replace_unindexed_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        store.assign(Some(4), 0, &image(4)).unwrap();
+        let root = store.root.clone();
+        fs::remove_file(root.join("manifest.json")).unwrap();
+        fs::write(root.join(".stage-interrupted"), b"keep").unwrap();
+        let before = snapshot(&root);
+        drop(store);
+        let result = try_open(&temp).and_then(|mut store| store.assign(Some(1), 0, &image(1)));
+        assert!(snapshot(&root) == before);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn missing_or_malformed_manifest_blocks_live_cleanup_and_mutations() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        store.assign(Some(5), 0, &image(5)).unwrap();
+        let manifest = store.root.join("manifest.json");
+        let mut saved = store.manifest.clone();
+        let thumbnail = store.path(&saved.slots[4].as_ref().unwrap().token, true);
+        fs::remove_file(&thumbnail).unwrap();
+        fs::remove_file(&manifest).unwrap();
+        fs::write(store.path("987", false), b"unreferenced").unwrap();
+        fs::write(store.config.join(".stage-interrupted"), b"keep").unwrap();
+        for malformed in [false, true] {
+            if malformed {
+                fs::write(&manifest, b"{").unwrap();
+            }
+            let before = snapshot(&store.root);
+            assert!(store.reload().is_err());
+            assert!(store.reconcile().is_err());
+            assert!(store.thumbnail(5).is_err());
+            assert!(store.clear(&[5], 1).is_err());
+            assert!(store.resize(3, 1, true).is_err());
+            assert!(store.assign(Some(5), 1, &image(2)).is_err());
+            assert!(snapshot(&store.root) == before);
+            assert!(store.config.join(".stage-interrupted").exists());
+        }
+        // A valid restoration can differ from the last view. Only Reload
+        // may adopt it, and an earlier confirmation must still be rejected.
+        saved.revision = 2;
+        fs::write(manifest, serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(store.clear(&[5], 1).is_err());
+        store.reload().unwrap();
+        assert_eq!(store.view().revision, 2);
+        assert!(store.clear(&[5], 1).is_err());
+        store.reconcile().unwrap();
+        store.thumbnail(5).unwrap();
+        assert_eq!(files(&store).len(), 2);
+        assert!(!store.config.join(".stage-interrupted").exists());
+        store.clear(&[5], 2).unwrap();
+        assert!(files(&store).is_empty());
+    }
+
+    #[test]
+    fn first_run_rechecks_unindexed_files_and_directory_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        let orphan = store.path("123", true);
+        fs::write(&orphan, b"preserve").unwrap();
+        assert!(store.resize(4, 0, false).is_err());
+        assert!(store.assign(Some(1), 0, &image(1)).is_err());
+        assert_eq!(fs::read(orphan).unwrap(), b"preserve");
+        assert!(!store.root.join("manifest.json").exists());
+        store.root.push("unavailable");
+        assert!(store.reload().is_err());
+    }
+
+    #[test]
+    fn only_a_new_store_can_start_without_a_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        let manifest = store.root.join("manifest.json");
+        let unrelated = store.root.join("image-unknown.png");
+        fs::write(&unrelated, b"unmanaged").unwrap();
+        store.reconcile().unwrap();
+        assert_eq!(store.view().slots.len(), 5);
+        assert!(!manifest.exists());
+        store.resize(3, 0, false).unwrap();
+        drop(store);
+        let mut store = open(&temp);
+        fs::write(store.path("123", true), b"orphan").unwrap();
+        store.reconcile().unwrap();
+        assert_eq!(files(&store), vec![unrelated]);
+        fs::remove_file(&manifest).unwrap();
+        assert!(store.resize(5, 1, false).is_err());
+        assert!(!manifest.exists());
     }
 
     #[test]

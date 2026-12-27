@@ -83,11 +83,11 @@ twice. First-run export setup still precedes capturing.
 
 ## Native validation and limitations
 
-**Known risk of data loss.** If `manifest.json` is missing while managed PNGs
-remain, startup or Reload can delete them. This predates the Tauri 2.13 upgrade.
-Keep Slotshot closed if you suspect a missing manifest. Use a disposable OS
-account with separate app data, settings and exports for native testing.
-Changing only the export folder leaves slot storage shared.
+If `manifest.json` is missing while managed PNGs remain, Slotshot preserves the
+files and shows **Needs attention**. Restore the original manifest, then choose
+**Reload** in Activity. Slotshot cannot infer assignments from filenames.
+Use a disposable OS account with separate app data, settings and exports for
+native testing. Changing only the export folder leaves slot storage shared.
 See [storage and recovery](docs/ARCHITECTURE.md#storage-and-recovery).
 
 Transparent region overlays appear over the live desktop before screen acquisition.
@@ -229,7 +229,7 @@ process check before manual removal. Legacy `.slotshot-previous-*` and
 contents, ownership, identifier, and process use first. Unknown files and linked
 paths are refused. The installer does not delete screenshot slots, preferences,
 exports, certificates, Keychain identities, or TCC permissions. The app keeps
-the same identifier and data path, so the [startup risk](#native-validation-and-limitations)
+the same identifier and data path, so the [isolation guidance](#native-validation-and-limitations)
 still applies when the script launches it.
 
 The script selects the sole valid **Apple Development** identity in your keychain.

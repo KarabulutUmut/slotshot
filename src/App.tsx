@@ -176,7 +176,13 @@ function Picker() {
   const refresh = useCallback(async () => {
     if (!native) return;
     const sequence = ++loadSequence.current;
-    const next = await invoke<SlotView>("slot_view");
+    const next = await invoke<SlotView>("slot_view").catch((error: unknown) => {
+      if (sequence === loadSequence.current) {
+        setView(null);
+        setSelection({ ids: [], anchor: null });
+      }
+      throw error;
+    });
     if (sequence !== loadSequence.current) return;
     setView(next);
     setSelection((current) => ({

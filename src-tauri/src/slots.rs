@@ -65,6 +65,7 @@ pub async fn slot_view(app: AppHandle, window: WebviewWindow) -> Result<View, St
     main_only(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         with_store(&app, |s| {
+            s.reload()?;
             // No cleanup while a drag/capture owns immutable source generations.
             let mut view = s.view();
             if !app.state::<SlotState>().active.load(Ordering::Acquire)

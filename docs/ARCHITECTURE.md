@@ -54,12 +54,16 @@ show a warning and can be restored or explicitly cleared. Export directories are
 canonicalized and rejected inside managed image/config storage, including symlink
 aliases; export destination checks repeat on use.
 
-**Missing manifest risk.** A missing `manifest.json` currently opens as five
-empty slots, even if managed PNGs remain. Reconciliation on startup or Reload
-can then delete the originals and thumbnails as unreferenced. This was reproduced
-before and after the Tauri upgrade. Stage 3 should prevent that cleanup when
-managed files remain without a manifest, while preserving first run on an empty
-store. Test only with disposable data.
+The first storage command opens the store under the file lock so a load failure
+can reach the picker's Activity sheet. A missing `manifest.json` permits five
+empty slots only if a successful directory scan finds no managed originals or
+thumbnails and the open store has never seen a manifest. Before committing,
+repairing a preview or sweeping files, Rust checks the disk metadata against the
+loaded assignments. The first assignment may have staged its own new generation.
+Missing or unreadable metadata blocks changes and cleanup. Restore the original
+manifest and choose **Reload** to read it again. Generation names do not encode
+slot numbers. A valid manifest, including an empty one, still authorizes normal
+cleanup, so use only disposable data for recovery tests.
 
 Replacement writes a new full PNG and a maximum 320×240 thumbnail to unique
 immutable generations. `tempfile` stages on the same filesystem, syncs content,
