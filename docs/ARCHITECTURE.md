@@ -13,8 +13,8 @@ No server, database, application network client, accounts, analytics, or cloud.
   overlay webviews, selected-region acquisition and an in-memory pending destination.
   `region.rs` validates normalized coordinates and native coordinate conversion.
 - `timing.rs`: opt-in monotonic stage timings with no screenshot/application data.
-- `storage.rs`: versioned metadata, immutable PNG generations, thumbnails,
-  settings, cleanup/recovery, collision-safe exports, and input/path validation.
+- `storage.rs` and `storage/png.rs` handle versioned metadata, immutable PNG
+  generations, thumbnails, settings, cleanup, collision-safe exports and validation.
 - `slots.rs`: window-restricted commands, blocking filesystem workers, native
   directory dialog, native drag, and shared operation guard.
 - `export.rs`: PNG encoding and `create_new` exports, including partial-file cleanup.
@@ -80,9 +80,38 @@ slots additionally require explicit confirmation. Increasing count adds empty sl
 Startup/Reload reconciles committed metadata against owned generation names and
 `.stage-` files, permanently deleting abandoned/obsolete files. Unknown files are
 left alone, exports are never swept, and cleanup failures remain visible/retryable.
-A missing thumbnail regenerates on demand from its original PNG. Normal deletion
-is not secure erasure. Windows open-file/rename failures require runtime testing;
-they surface as errors, with obsolete generations retried on Reload/restart.
+Deletion provides no secure erasure. Windows open-file/rename failures require
+runtime testing. They surface as errors, with obsolete generations retried on
+Reload/restart.
+
+### Managed PNG validation
+
+Originals must match their assignment and the capture limit of 64 × 1024²
+pixels (256 MiB of RGBA8). For bounds W × H, Rust limits the encoded file to
+`(4 × W + 1) × H + 65,536` bytes before allocating and caps the read itself.
+That covers four bytes per pixel, a filter byte per row and PNG/zlib overhead.
+The locked encoder falls back to stored blocks for incompressible data. Even
+at one pixel wide, five overhead bytes per 65,535 input bytes use under 26 KiB.
+The PNG decoder gets the same allocation budget plus strict width and height
+limits. Only static RGBA8 output is accepted. Peak process memory can be higher
+because the compressed file and decoded pixels may coexist.
+
+The picker decodes previews within 320 × 240 (372,976 encoded bytes). Creation
+and repair use the same aspect-preserving fit. Existing fixed 320 × 240
+previews are also accepted. A missing or invalid preview gets one repair
+attempt per request from a fully decoded original, using atomic replacement.
+If that fails, the original stays untouched and Activity identifies the slot.
+Ordinary refreshes with valid previews do not decode originals, so a good
+preview can outlast damage to its source.
+
+Save Selected decodes each original before exporting the same bytes. Drag checks
+the PNG header, dimensions and end marker, then verifies the compressed IDAT
+chunk's length and CRC for the encoder's usual single-chunk layout. Other
+layouts take the full decode path. This catches accidental corruption without
+inflating every selected screenshot. A malformed compressed stream with a
+recomputed CRC can escape the fast check, and external changes after validation
+are outside the operation lease. The native icon is always freshly encoded
+from validated preview pixels.
 
 ## Independent exports
 

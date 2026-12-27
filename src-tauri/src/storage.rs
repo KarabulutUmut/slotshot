@@ -10,7 +10,9 @@ use std::{
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
-use crate::export;
+use crate::{capture::MAX_PIXELS, export};
+
+mod png;
 
 type Result<T> = std::result::Result<T, String>;
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -97,10 +99,11 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 /// tempfile uses atomic replacement on both macOS and Windows. A failed persist
 /// leaves the previous destination intact; the staging file is removed on drop.
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    // tempfile's Display text can include the private staging path.
     let mut temp = tempfile::Builder::new()
         .prefix(".stage-")
         .tempfile_in(path.parent().ok_or("Missing parent directory.")?)
-        .map_err(error)?;
+        .map_err(|e| error(e.kind()))?;
     temp.write_all(bytes).map_err(error)?;
     temp.as_file().sync_all().map_err(error)?;
     // Verify the staged bytes before they can become a committed generation or
@@ -117,7 +120,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             );
         }
     }
-    temp.persist(path).map_err(error)?;
+    temp.persist(path).map_err(|e| error(e.error.kind()))?;
     Ok(())
 }
 
@@ -222,7 +225,7 @@ impl Store {
                 || !tokens.insert(&entry.token)
                 || entry.width == 0
                 || entry.height == 0
-                || u64::from(entry.width) * u64::from(entry.height) > 64 * 1024 * 1024
+                || u64::from(entry.width) * u64::from(entry.height) > MAX_PIXELS
             {
                 return Err("Invalid persisted slot assignment. No files were removed.".into());
             }
@@ -245,6 +248,11 @@ impl Store {
             );
         }
         Ok(())
+    }
+
+    pub fn current_revision(&self) -> Result<u64> {
+        self.ensure_current(None)?;
+        Ok(self.manifest.revision)
     }
 
     fn path(&self, token: &str, thumbnail: bool) -> PathBuf {
@@ -301,7 +309,7 @@ impl Store {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if (name.starts_with(".stage-")
-                    || (dir == &self.root && managed_token(&name).is_some()))
+                    || (self.persisted && dir == &self.root && managed_token(&name).is_some()))
                     && !retained.contains(&entry.path())
                     && let Err(e) = fs::remove_file(entry.path())
                 {
@@ -365,13 +373,8 @@ impl Store {
         png: &[u8],
     ) -> Result<usize> {
         let index = self.validate_target(slot, revision)?;
-        let dimensions =
-            image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png)
-                .into_dimensions()
-                .map_err(|e| format!("Invalid capture PNG: {e}"))?;
-        if image.width() == 0 || image.height() == 0 || dimensions != image.dimensions() {
-            return Err("Capture PNG dimensions do not match the acquired region.".into());
-        }
+        png::check_original(png, image.dimensions())
+            .map_err(|_| "Invalid capture PNG. The previous assignment is unchanged.")?;
         self.reconcile()?;
         let token = format!(
             "{}-{}-{}",
@@ -384,7 +387,7 @@ impl Store {
         );
         // Unique immutable generations: an interrupted write never damages the old slot.
         atomic_write(&self.path(&token, false), png)?;
-        let thumbnail = image::imageops::thumbnail(image, 320, 240);
+        let thumbnail = png::thumbnail(image);
         atomic_write(&self.path(&token, true), &export::png(&thumbnail)?)?;
         sync_directory(&self.root)?;
         let mut next = self.manifest.clone();
@@ -416,26 +419,60 @@ impl Store {
     }
 
     pub fn drag_files(&self, ids: &[usize]) -> Result<Vec<PathBuf>> {
-        self.selected(ids)?
-            .iter()
-            .map(|e| self.trusted_file(&e.token, false))
+        self.ensure_current(None)?;
+        ids.iter()
+            .zip(self.selected(ids)?)
+            .map(|(id, entry)| {
+                let path = self.trusted_file(&entry.token, false)?;
+                let size = (entry.width, entry.height);
+                let bytes = png::read(&path, size)?;
+                png::check_original(&bytes, size).map_err(|e| format!("Slot {id}: {e}"))?;
+                Ok(path)
+            })
             .collect()
     }
 
-    pub fn thumbnail(&self, id: usize) -> Result<Vec<u8>> {
+    fn original(&self, entry: &Entry) -> Result<(Vec<u8>, RgbaImage)> {
+        let size = (entry.width, entry.height);
+        let bytes = png::read(&self.trusted_file(&entry.token, false)?, size)?;
+        let image = png::decode(&bytes, size, false)?;
+        Ok((bytes, image))
+    }
+
+    fn preview(&self, id: usize) -> Result<(Vec<u8>, RgbaImage)> {
         let entry = self.selected(&[id])?[0];
         let path = self.path(&entry.token, true);
-        // Missing derivatives can be regenerated; a symlink is an error, never followed.
-        if !path.try_exists().map_err(error)? {
-            self.ensure_current(None)?;
-            let original = self.trusted_file(&entry.token, false)?;
-            let thumbnail = image::open(original)
-                .map_err(error)?
-                .thumbnail(320, 240)
-                .into_rgba8();
-            atomic_write(&path, &export::png(&thumbnail)?)?;
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                // Never follow or replace a symlink, including a dangling one.
+                self.trusted_file(&entry.token, true)?;
+                if meta.len() <= png::byte_limit(png::PREVIEW)? {
+                    let bytes = png::read(&path, png::PREVIEW)?;
+                    if let Ok(image) = png::decode(&bytes, (entry.width, entry.height), true) {
+                        return Ok((bytes, image));
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(error(e)),
         }
-        fs::read(self.trusted_file(&entry.token, true)?).map_err(error)
+
+        let (_, original) = self.original(entry)?;
+        let thumbnail = png::thumbnail(&original);
+        let bytes = export::png(&thumbnail)?;
+        self.ensure_current(None)?;
+        atomic_write(&path, &bytes)?;
+        Ok((bytes, thumbnail))
+    }
+
+    pub fn thumbnail(&self, id: usize) -> Result<Vec<u8>> {
+        self.preview(id).map(|(bytes, _)| bytes)
+    }
+
+    pub fn drag_icon(&self, id: usize) -> Result<Vec<u8>> {
+        // Only pass freshly encoded pixels to the native image loader.
+        let (_, image) = self.preview(id)?;
+        export::png(&image)
     }
 
     pub fn clear(&mut self, ids: &[usize], revision: u64) -> Result<()> {
@@ -504,6 +541,7 @@ impl Store {
     }
 
     pub fn export_selected(&self, ids: &[usize]) -> Result<ExportResult> {
+        self.ensure_current(None)?;
         let entries = self.selected(ids)?;
         let directory = self.export_directory()?;
         let mut result = ExportResult {
@@ -512,9 +550,8 @@ impl Store {
         };
         for (id, entry) in ids.iter().zip(entries) {
             let save = self
-                .trusted_file(&entry.token, false)
-                .and_then(|p| fs::read(p).map_err(error))
-                .and_then(|bytes| export::save_bytes(&directory, &bytes));
+                .original(entry)
+                .and_then(|(bytes, _)| export::save_bytes(&directory, &bytes));
             match save {
                 Ok(path) => result.saved.push(path.to_string_lossy().into_owned()),
                 Err(e) => result.failed.push(format!("Slot {id}: {e}")),
@@ -613,6 +650,7 @@ mod tests {
     fn missing_or_malformed_manifest_blocks_live_cleanup_and_mutations() {
         let temp = tempfile::tempdir().unwrap();
         let mut store = open(&temp);
+        store.configure(temp.path().join("exports")).unwrap();
         store.assign(Some(5), 0, &image(5)).unwrap();
         let manifest = store.root.join("manifest.json");
         let mut saved = store.manifest.clone();
@@ -626,9 +664,12 @@ mod tests {
                 fs::write(&manifest, b"{").unwrap();
             }
             let before = snapshot(&store.root);
+            assert!(store.current_revision().is_err());
             assert!(store.reload().is_err());
             assert!(store.reconcile().is_err());
             assert!(store.thumbnail(5).is_err());
+            assert!(store.drag_files(&[5]).is_err());
+            assert!(store.export_selected(&[5]).is_err());
             assert!(store.clear(&[5], 1).is_err());
             assert!(store.resize(3, 1, true).is_err());
             assert!(store.assign(Some(5), 1, &image(2)).is_err());
@@ -663,6 +704,15 @@ mod tests {
         assert!(!store.root.join("manifest.json").exists());
         store.root.push("unavailable");
         assert!(store.reload().is_err());
+    }
+
+    #[test]
+    fn staging_errors_do_not_expose_managed_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("private-slot-data").join("thumb-123.png");
+        let message = atomic_write(&path, b"test").unwrap_err();
+        assert!(!message.contains("private-slot-data"));
+        assert!(!message.contains(".stage-"));
     }
 
     #[test]
@@ -737,6 +787,12 @@ mod tests {
                 .assign_encoded(Some(1), 1, &image(2), &wrong_size)
                 .is_err()
         );
+        let damaged = damaged_payload(&export::png(&image(2)).unwrap());
+        assert!(
+            store
+                .assign_encoded(Some(1), 1, &image(2), &damaged)
+                .is_err()
+        );
         assert_eq!(fs::read(store.root.join("manifest.json")).unwrap(), before);
         assert_eq!(files(&store), files_before);
         assert_eq!(
@@ -745,6 +801,109 @@ mod tests {
                 .into_rgba8(),
             image(1)
         );
+    }
+
+    fn damaged_payload(png: &[u8]) -> Vec<u8> {
+        let mut damaged = png.to_vec();
+        let idat = damaged.windows(4).position(|w| w == b"IDAT").unwrap();
+        damaged[idat + 8] ^= 1;
+        // Header-only probes still report plausible dimensions.
+        image::ImageReader::with_format(std::io::Cursor::new(&damaged), image::ImageFormat::Png)
+            .into_dimensions()
+            .unwrap();
+        damaged
+    }
+
+    #[test]
+    fn wide_thumbnails_match_after_repair_and_legacy_previews_stay_usable() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        store
+            .assign(Some(1), 0, &RgbaImage::new(1920, 1080))
+            .unwrap();
+        let entry = store.selected(&[1]).unwrap()[0];
+        let path = store.path(&entry.token, true);
+        let preview = fs::read(&path).unwrap();
+        let decoded = image::load_from_memory(&preview).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (320, 180));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(store.thumbnail(1).unwrap(), preview);
+        assert_eq!(fs::read(&path).unwrap(), preview);
+
+        let legacy = export::png(&image::imageops::thumbnail(&image(42), 320, 240)).unwrap();
+        fs::write(&path, &legacy).unwrap();
+        fs::write(store.path(&entry.token, false), b"unreadable original").unwrap();
+        assert_eq!(store.thumbnail(1).unwrap(), legacy);
+        assert_eq!(fs::read(path).unwrap(), legacy);
+    }
+
+    #[test]
+    fn invalid_previews_are_replaced_only_from_a_valid_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        store.assign(Some(1), 0, &image(1)).unwrap();
+        store.assign(Some(2), 1, &image(2)).unwrap();
+        let entry = store.selected(&[1]).unwrap()[0];
+        let path = store.path(&entry.token, true);
+        let source = store.path(&entry.token, false);
+        let preview = fs::read(&path).unwrap();
+        let original = fs::read(&source).unwrap();
+        for invalid in [
+            b"not a PNG".to_vec(),
+            preview[..preview.len() - 1].to_vec(),
+            damaged_payload(&preview),
+            export::png(&RgbaImage::new(321, 240)).unwrap(),
+            export::png(&RgbaImage::new(10, 10)).unwrap(),
+            vec![0; 512 * 1024],
+        ] {
+            fs::write(&path, invalid).unwrap();
+            assert!(store.thumbnail(1).unwrap() == preview);
+            assert!(fs::read(&path).unwrap() == preview);
+        }
+        assert!(fs::read(&source).unwrap() == original);
+        fs::write(&source, damaged_payload(&original)).unwrap();
+        fs::write(&path, b"broken").unwrap();
+        let before = snapshot(&store.root);
+        let error = store.thumbnail(1).unwrap_err();
+        assert!(!error.contains(&entry.token));
+        assert!(store.thumbnail(2).is_ok());
+        assert!(snapshot(&store.root) == before);
+        fs::write(&source, original).unwrap();
+        assert_eq!(store.thumbnail(1).unwrap(), preview);
+    }
+
+    #[test]
+    fn invalid_originals_block_drag_and_only_their_own_export() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        store.configure(temp.path().join("exports")).unwrap();
+        store.assign(Some(1), 0, &image(1)).unwrap();
+        store.assign(Some(2), 1, &image(2)).unwrap();
+        let entry = store.selected(&[1]).unwrap()[0];
+        let source = store.path(&entry.token, false);
+        let original = fs::read(&source).unwrap();
+        let healthy = fs::read(&store.drag_files(&[2]).unwrap()[0]).unwrap();
+        for invalid in [
+            original[..40].to_vec(),
+            original[..original.len() - 1].to_vec(),
+            damaged_payload(&original),
+            export::png(&RgbaImage::new(639, 480)).unwrap(),
+            vec![0; 2 * 1024 * 1024],
+        ] {
+            fs::write(&source, &invalid).unwrap();
+            let result = store.export_selected(&[1, 2]).unwrap();
+            assert_eq!(result.saved.len(), 1);
+            assert!(fs::read(&result.saved[0]).unwrap() == healthy);
+            assert_eq!(result.failed.len(), 1);
+            assert!(result.failed[0].starts_with("Slot 1"));
+            assert!(!result.failed[0].contains(&entry.token));
+            let error = store.drag_files(&[2, 1]).unwrap_err();
+            assert!(!error.contains(&entry.token));
+            assert!(fs::read(&source).unwrap() == invalid);
+        }
+        fs::write(&source, original).unwrap();
+        assert_eq!(store.drag_files(&[2, 1]).unwrap().len(), 2);
+        assert_eq!(store.export_selected(&[1, 2]).unwrap().saved.len(), 2);
     }
 
     #[test]
@@ -877,7 +1036,7 @@ mod tests {
         fs::remove_file(store.root.join("manifest.json")).unwrap();
         fs::create_dir(store.root.join("manifest.json")).unwrap();
         assert!(store.assign(Some(1), 1, &image(2)).is_err());
-        assert_eq!(store.drag_files(&[1]).unwrap(), old);
+        assert!(store.drag_files(&[1]).is_err());
         assert!(old[0].exists());
         fs::remove_dir(store.root.join("manifest.json")).unwrap();
         atomic_write(
@@ -885,6 +1044,7 @@ mod tests {
             &serde_json::to_vec(&store.manifest).unwrap(),
         )
         .unwrap();
+        assert_eq!(store.drag_files(&[1]).unwrap(), old);
         store.reconcile().unwrap();
         assert_eq!(files(&store).len(), 2);
         let blocked = store.path("888", false);
@@ -973,7 +1133,14 @@ mod tests {
         store.assign(Some(1), 0, &image(1)).unwrap();
         let path = store.drag_files(&[1]).unwrap().remove(0);
         let outside = temp.path().join("outside.png");
+        let thumb = store.path(&store.selected(&[1]).unwrap()[0].token, true);
+        fs::remove_file(&thumb).unwrap();
+        symlink(&outside, &thumb).unwrap();
+        assert!(store.thumbnail(1).is_err());
+        assert!(thumb.is_symlink());
         fs::write(&outside, b"private").unwrap();
+        assert!(store.drag_icon(1).is_err());
+        assert!(thumb.is_symlink());
         fs::remove_file(&path).unwrap();
         symlink(&outside, &path).unwrap();
         assert!(store.drag_files(&[1]).is_err());

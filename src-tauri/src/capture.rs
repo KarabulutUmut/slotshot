@@ -13,7 +13,7 @@ use std::{
     },
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -539,7 +539,7 @@ pub async fn run_capture(
     let revision = tauri::async_runtime::spawn_blocking(move || {
         slots::with_store(&worker, |s| {
             s.export_directory()?;
-            Ok(s.view().revision)
+            s.current_revision()
         })
     })
     .await

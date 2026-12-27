@@ -86,6 +86,10 @@ twice. First-run export setup still precedes capturing.
 If `manifest.json` is missing while managed PNGs remain, Slotshot preserves the
 files and shows **Needs attention**. Restore the original manifest, then choose
 **Reload** in Activity. Slotshot cannot infer assignments from filenames.
+If a preview is missing or damaged, Slotshot tries to rebuild it from its
+original. When that fails, Activity identifies the affected slot. Other slots
+remain usable, and Save reports each failed export alongside successful ones.
+
 Use a disposable OS account with separate app data, settings and exports for
 native testing. Changing only the export folder leaves slot storage shared.
 See [storage and recovery](docs/ARCHITECTURE.md#storage-and-recovery).

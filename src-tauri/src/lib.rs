@@ -80,8 +80,6 @@ pub fn run() {
             capture::cancel_region,
         ])
         .setup(|app| {
-            // Open storage on the first command so the picker can report
-            // unavailable metadata and retry it through Activity → Reload.
             shortcuts::setup(app.handle());
             desktop::setup(app.handle())?;
             window::restore(app.handle());
