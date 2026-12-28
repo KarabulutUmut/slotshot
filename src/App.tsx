@@ -16,6 +16,7 @@ import {
   type Outcome,
 } from "./capture";
 import RegionOverlay from "./RegionOverlay";
+import { exportFeedback, type ExportResult } from "./exports";
 import { selectSlot, destinationSlot, type SelectionState } from "./selection";
 import { fitSlots, nextSlotIndex } from "./layout";
 import "./App.css";
@@ -332,23 +333,27 @@ function Picker() {
     };
   }, [native, refresh]);
 
-  const run = async (action: () => Promise<string>) => {
+  const run = async (action?: () => Promise<string>) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setFailure(false);
+    let result: string | undefined;
     try {
-      setMessage(await action());
+      result = await action?.();
     } catch (e) {
       setFailure(true);
-      setMessage(String(e));
+      result = String(e);
     } finally {
       try {
         await refresh();
       } catch (e) {
         setFailure(true);
-        setMessage(String(e));
+        // A later reload error must not hide files that were already saved.
+        const error = String(e);
+        result = result && result !== error ? `${result}\n${error}` : error;
       }
+      setMessage(result ?? "Slots reloaded.");
       inFlight.current = false;
       setBusy(false);
       setDragging(false);
@@ -737,16 +742,12 @@ function Picker() {
           disabled={!ready || setup || !occupied.length}
           onClick={() =>
             void run(async () => {
-              const result = await invoke<{
-                saved: string[];
-                failed: string[];
-              }>("save_slots", { ids: occupied });
-              setFailure(result.failed.length > 0);
-              return [
-                `Saved ${result.saved.length} PNG${result.saved.length === 1 ? "" : "s"}.`,
-                ...result.saved,
-                ...result.failed,
-              ].join("\n");
+              const result = await invoke<ExportResult>("save_slots", {
+                ids: occupied,
+              });
+              const feedback = exportFeedback(result);
+              setFailure(feedback.failure);
+              return feedback.message;
             })
           }
         >
@@ -812,9 +813,7 @@ function Picker() {
           )}
           <div className="dialog-actions">
             {!busy && native && needsAttention && (
-              <button onClick={() => void run(async () => "Slots reloaded.")}>
-                Reload
-              </button>
+              <button onClick={() => void run()}>Reload</button>
             )}
             <button autoFocus onClick={() => setDetails(false)}>
               Done

@@ -432,7 +432,12 @@ impl Store {
 
     fn original(&self, entry: &Entry) -> Result<(Vec<u8>, RgbaImage)> {
         let size = (entry.width, entry.height);
-        let bytes = png::read(&self.trusted_file(&entry.token, false)?, size)?;
+        let bytes = self
+            .trusted_file(&entry.token, false)
+            .and_then(|path| png::read(&path, size))
+            .map_err(
+                |_| "Cannot read the original PNG. Check access or restore it, then choose Reload.",
+            )?;
         let image = png::decode(&bytes, size, false)?;
         Ok((bytes, image))
     }
@@ -1067,6 +1072,49 @@ mod tests {
         assert!(store.resize(11, 3, true).is_err());
         drop(store);
         assert_eq!(open(&temp).view().slots.len(), 10);
+    }
+
+    #[test]
+    fn mixed_and_failed_exports_report_each_source_and_keep_completed_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        configure_exports(&mut store, &temp);
+        for id in 1..=3 {
+            store
+                .assign(Some(id), store.manifest.revision, &image(id as u8))
+                .unwrap();
+        }
+        let paths = store.drag_files(&[1, 2, 3]).unwrap();
+        let originals = paths
+            .iter()
+            .map(|p| fs::read(p).unwrap())
+            .collect::<Vec<_>>();
+        fs::remove_file(&paths[1]).unwrap();
+        let mixed = store.export_selected(&[1, 2, 3]).unwrap();
+        assert_eq!(mixed.saved.len(), 2);
+        assert_eq!(mixed.failed.len(), 1);
+        assert!(mixed.failed[0].starts_with("Slot 2"));
+        assert!(mixed.failed[0].contains("Reload"));
+        assert!(fs::read(&mixed.saved[0]).unwrap() == originals[0]);
+        assert!(fs::read(&mixed.saved[1]).unwrap() == originals[2]);
+
+        fs::write(&paths[0], b"damaged").unwrap();
+        let before = snapshot(store.export_directory().unwrap());
+        let failed = store.export_selected(&[1, 2]).unwrap();
+        assert!(failed.saved.is_empty());
+        assert_eq!(failed.failed.len(), 2);
+        assert!(failed.failed[0].starts_with("Slot 1"));
+        assert!(failed.failed[1].starts_with("Slot 2"));
+        assert!(failed.failed.iter().all(|e| e.contains("Reload")));
+        assert!(snapshot(store.export_directory().unwrap()) == before);
+
+        for i in [0, 1] {
+            fs::write(&paths[i], &originals[i]).unwrap();
+        }
+        let retry = store.export_selected(&[1, 2, 3]).unwrap();
+        assert!(retry.failed.is_empty());
+        assert_eq!(retry.saved.len(), 3);
+        assert_eq!(snapshot(store.export_directory().unwrap()).len(), 5);
     }
 
     #[test]
