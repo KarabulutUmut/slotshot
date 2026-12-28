@@ -80,8 +80,6 @@ pub fn run() {
             capture::cancel_region,
         ])
         .setup(|app| {
-            // Open the existing locked store once; a second launch exits in the first plugin.
-            slots::with_store(app.handle(), |_| Ok(()))?;
             shortcuts::setup(app.handle());
             desktop::setup(app.handle())?;
             window::restore(app.handle());

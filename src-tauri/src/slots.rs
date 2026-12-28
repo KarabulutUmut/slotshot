@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -37,6 +38,8 @@ pub fn with_store<T>(
         .store
         .lock()
         .map_err(|_| "Storage is unavailable. Restart Slotshot.")?;
+    // Open here so a load failure reaches Activity and Reload can retry it
+    // without aborting Tauri setup.
     if guard.is_none() {
         *guard = Some(Store::open(
             app.path()
@@ -65,6 +68,7 @@ pub async fn slot_view(app: AppHandle, window: WebviewWindow) -> Result<View, St
     main_only(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         with_store(&app, |s| {
+            s.reload()?;
             // No cleanup while a drag/capture owns immutable source generations.
             let mut view = s.view();
             if !app.state::<SlotState>().active.load(Ordering::Acquire)
@@ -178,6 +182,18 @@ pub async fn configure_exports(
     }
 }
 
+// Keep the lease in the worker until all sources and the icon are ready.
+// Either failure drops it before the native drag is scheduled.
+fn prepare_drag(
+    store: &Store,
+    ids: &[usize],
+    operation: Operation,
+) -> Result<(Vec<PathBuf>, Vec<u8>, Operation), String> {
+    let paths = store.drag_files(ids)?;
+    let icon = store.drag_icon(ids[0])?;
+    Ok((paths, icon, operation))
+}
+
 fn finish_drag(
     lease: &Mutex<Option<Operation>>,
     sender: &tauri::async_runtime::Sender<Result<String, String>>,
@@ -208,12 +224,8 @@ pub async fn drag_slots(
     main_only(&window)?;
     let operation = app.state::<SlotState>().begin()?;
     let app_for_files = app.clone();
-    let (paths, icon) = tauri::async_runtime::spawn_blocking(move || {
-        with_store(&app_for_files, |s| {
-            let paths = s.drag_files(&ids)?;
-            let icon = s.thumbnail(ids[0])?;
-            Ok((paths, icon))
-        })
+    let (paths, icon, operation) = tauri::async_runtime::spawn_blocking(move || {
+        with_store(&app_for_files, |s| prepare_drag(s, &ids, operation))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -252,6 +264,47 @@ pub async fn drag_slots(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_preparation_releases_the_lease_on_bad_files_and_recovers() {
+        use std::fs;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("slots");
+        let mut store = Store::open(
+            root.clone(),
+            temp.path().join("config"),
+            temp.path().join("pictures"),
+        )
+        .unwrap();
+        store
+            .assign(Some(1), 0, &image::RgbaImage::new(32, 18))
+            .unwrap();
+        let view = store.view();
+        let token = &view.slots[0].as_ref().unwrap().token;
+        let original = root.join(format!("image-{token}.png"));
+        let thumb = root.join(format!("thumb-{token}.png"));
+        let bytes = fs::read(&original).unwrap();
+        let state = SlotState::default();
+        let prepare = || prepare_drag(&store, &[1], state.begin().unwrap());
+
+        fs::write(&original, b"broken").unwrap();
+        assert!(prepare().is_err());
+        fs::write(&original, &bytes).unwrap();
+        fs::remove_file(&thumb).unwrap();
+        fs::create_dir(&thumb).unwrap();
+        assert!(prepare().is_err());
+        fs::remove_dir(&thumb).unwrap();
+        fs::write(&thumb, b"broken").unwrap();
+        let (paths, icon, lease) = prepare().unwrap();
+        assert!(state.begin().is_err());
+        assert_eq!(fs::read(&paths[0]).unwrap(), bytes);
+        let icon = image::load_from_memory(&icon).unwrap();
+        assert_eq!((icon.width(), icon.height()), (320, 180));
+        drop(lease);
+        assert!(state.begin().is_ok());
+    }
+
     #[test]
     fn native_drag_error_and_cancellation_release_sources_and_reach_caller() {
         for result in [

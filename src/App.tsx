@@ -143,6 +143,7 @@ function Picker() {
     anchor: null,
   });
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
+  const [previewWarning, setPreviewWarning] = useState("");
   const [localBusy, setBusy] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [pending, setPending] = useState<Extract<
@@ -157,6 +158,8 @@ function Picker() {
   const [settings, setSettings] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [failure, setFailure] = useState(false);
+  const warning = [view?.warning, previewWarning].filter(Boolean).join(" ");
+  const needsAttention = failure || !!warning;
   const [details, setDetails] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [layout, setLayout] = useState(() => fitSlots(5, 624, 156));
@@ -176,7 +179,17 @@ function Picker() {
   const refresh = useCallback(async () => {
     if (!native) return;
     const sequence = ++loadSequence.current;
-    const next = await invoke<SlotView>("slot_view");
+    let next: SlotView;
+    try {
+      next = await invoke<SlotView>("slot_view");
+    } catch (error) {
+      if (sequence !== loadSequence.current) return;
+      setView(null);
+      setThumbnails({});
+      setPreviewWarning("");
+      setSelection({ ids: [], anchor: null });
+      throw error;
+    }
     if (sequence !== loadSequence.current) return;
     setView(next);
     setSelection((current) => ({
@@ -235,12 +248,15 @@ function Picker() {
           ),
         ),
       );
-      if (results.some((r) => r.status === "rejected")) {
-        setFailure(true);
-        setMessage(
-          "Some thumbnails could not load. Retry loading slots; originals remain on disk.",
-        );
-      }
+      // Keep preview failures separate from the last action's per-file results.
+      const failed = results.flatMap((r, i) =>
+        r.status === "rejected" ? [i + 1] : [],
+      );
+      setPreviewWarning(
+        failed.length
+          ? `Preview unavailable for slot${failed.length === 1 ? "" : "s"} ${failed.join(", ")}. Check the original PNG and folder access, then choose Reload.`
+          : "",
+      );
     });
     return () => {
       disposed = true;
@@ -718,6 +734,7 @@ function Picker() {
                 saved: string[];
                 failed: string[];
               }>("save_slots", { ids: occupied });
+              setFailure(result.failed.length > 0);
               return [
                 `Saved ${result.saved.length} PNG${result.saved.length === 1 ? "" : "s"}.`,
                 ...result.saved,
@@ -754,9 +771,9 @@ function Picker() {
               ? `${occupied.length} selected`
               : `${view?.slots.length ?? "…"} ${view?.slots.length === 1 ? "slot" : "slots"}`}
         </span>
-        {view?.warning && (
+        {warning && (
           <span className="sr-only" role="alert">
-            {view.warning}
+            {warning}
           </span>
         )}
         <span className="sr-only" role="status" aria-live="polite">
@@ -766,18 +783,14 @@ function Picker() {
               ? "Working…"
               : message}
         </span>
-        {!pending && (message || view?.warning || busy) && (
+        {!pending && (message || warning || busy) && (
           <button
-            className={`activity ${failure || view?.warning ? "has-error" : ""}`}
-            title={view?.warning ?? message}
+            className={`activity ${needsAttention ? "has-error" : ""}`}
+            title={warning || message}
             onClick={() => setDetails(true)}
             aria-label="Activity details"
           >
-            {busy
-              ? "Working…"
-              : failure || view?.warning
-                ? "Needs attention"
-                : "Details"}
+            {busy ? "Working…" : needsAttention ? "Needs attention" : "Details"}
           </button>
         )}
       </footer>
@@ -785,18 +798,14 @@ function Picker() {
         <Sheet label="Activity" close={() => setDetails(false)}>
           <h2>Activity</h2>
           <p className="activity-message">{message}</p>
-          {view?.warning && (
+          {warning && (
             <p role="alert" className="warning">
-              {view.warning}
+              {warning}
             </p>
           )}
           <div className="dialog-actions">
-            {!busy && native && (failure || view?.warning) && (
-              <button
-                onClick={() =>
-                  void run(async () => "Slots reloaded; cleanup retried.")
-                }
-              >
+            {!busy && native && needsAttention && (
+              <button onClick={() => void run(async () => "Slots reloaded.")}>
                 Reload
               </button>
             )}
