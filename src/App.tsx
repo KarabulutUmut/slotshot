@@ -19,6 +19,7 @@ import {
 } from "./capture";
 import RegionOverlay from "./RegionOverlay";
 import { exportFeedback, type ExportResult } from "./exports";
+import { loadThumbnail } from "./thumbnail";
 import { selectSlot, destinationSlot, type SelectionState } from "./selection";
 import { fitSlots, nextSlotIndex } from "./layout";
 import "./App.css";
@@ -135,6 +136,32 @@ function Sheet({
   );
 }
 
+function Thumbnail({
+  id,
+  token,
+  report,
+}: {
+  id: number;
+  token: string;
+  report: (id: number, failed: boolean) => void;
+}) {
+  const [url, setUrl] = useState<string>();
+  useEffect(
+    () =>
+      loadThumbnail(
+        invoke<ArrayBuffer>("slot_thumbnail", { id, token }),
+        setUrl,
+        (failed) => report(id, failed),
+      ),
+    [id, token, report],
+  );
+  return url ? (
+    <img src={url} alt="" draggable={false} />
+  ) : (
+    <span className="thumbnail-loading">Preview unavailable</span>
+  );
+}
+
 function Picker() {
   const native = isTauri();
   const [view, setView] = useState<SlotView | null>(native ? null : preview);
@@ -142,8 +169,11 @@ function Picker() {
     ids: [],
     anchor: null,
   });
-  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
-  const [previewWarning, setPreviewWarning] = useState("");
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const [failedPreviews, setFailedPreviews] = useState<number[]>([]);
+  const previewWarning = failedPreviews.length
+    ? `Preview unavailable for slot${failedPreviews.length === 1 ? "" : "s"} ${failedPreviews.join(", ")}. Check the original PNG and folder access, then choose Reload.`
+    : "";
   const [localBusy, setBusy] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [pending, setPending] = useState<Extract<
@@ -185,8 +215,6 @@ function Picker() {
     } catch (error) {
       if (sequence !== loadSequence.current) return;
       setView(null);
-      setThumbnails({});
-      setPreviewWarning("");
       setSelection({ ids: [], anchor: null });
       throw error;
     }
@@ -221,48 +249,11 @@ function Picker() {
     };
   }, [native, refresh]);
 
-  useEffect(() => {
-    if (!native || !view) return;
-    let disposed = false;
-    const urls: string[] = [];
-    const entries = view.slots;
-    void Promise.allSettled(
-      entries.map(async (entry, index) => {
-        if (!entry) return null;
-        const bytes = await invoke<ArrayBuffer>("slot_thumbnail", {
-          id: index + 1,
-        });
-        if (disposed) return null;
-        const url = URL.createObjectURL(
-          new Blob([bytes], { type: "image/png" }),
-        );
-        urls.push(url);
-        return [entry.token, url] as const;
-      }),
-    ).then((results) => {
-      if (disposed) return;
-      setThumbnails(
-        Object.fromEntries(
-          results.flatMap((r) =>
-            r.status === "fulfilled" && r.value ? [r.value] : [],
-          ),
-        ),
-      );
-      // Keep preview failures separate from the last action's per-file results.
-      const failed = results.flatMap((r, i) =>
-        r.status === "rejected" ? [i + 1] : [],
-      );
-      setPreviewWarning(
-        failed.length
-          ? `Preview unavailable for slot${failed.length === 1 ? "" : "s"} ${failed.join(", ")}. Check the original PNG and folder access, then choose Reload.`
-          : "",
-      );
-    });
-    return () => {
-      disposed = true;
-      urls.forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [native, view]);
+  const reportPreview = useCallback((id: number, failed: boolean) => {
+    setFailedPreviews((ids) =>
+      failed ? [...ids, id].sort((a, b) => a - b) : ids.filter((i) => i !== id),
+    );
+  }, []);
 
   const applyDesktop = useCallback(
     (snapshot: DesktopView) => {
@@ -709,19 +700,12 @@ function Picker() {
               >
                 <span className="slot-number">{id}</span>
                 {entry ? (
-                  <>
-                    {thumbnails[entry.token] ? (
-                      <img
-                        src={thumbnails[entry.token]}
-                        alt=""
-                        draggable={false}
-                      />
-                    ) : (
-                      <span className="thumbnail-loading">
-                        Preview unavailable
-                      </span>
-                    )}
-                  </>
+                  <Thumbnail
+                    key={`${entry.token}:${previewVersion}`}
+                    id={id}
+                    token={entry.token}
+                    report={reportPreview}
+                  />
                 ) : (
                   <span className="empty-content">
                     <Icon name="plus" />
@@ -813,6 +797,8 @@ function Picker() {
                 onClick={() =>
                   void run(async () => {
                     await refresh();
+                    // Retry even if a repaired preview kept its generation token.
+                    setPreviewVersion((version) => version + 1);
                     return "Slots reloaded.";
                   })
                 }

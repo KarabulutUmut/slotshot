@@ -96,10 +96,13 @@ pub async fn slot_thumbnail(
     app: AppHandle,
     window: WebviewWindow,
     id: usize,
+    token: String,
 ) -> Result<tauri::ipc::Response, String> {
     main_only(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        with_store(&app, |s| s.thumbnail(id).map(tauri::ipc::Response::new))
+        with_store(&app, |s| {
+            s.thumbnail(id, &token).map(tauri::ipc::Response::new)
+        })
     })
     .await
     .map_err(|e| e.to_string())?
