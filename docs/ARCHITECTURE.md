@@ -17,7 +17,8 @@ No server, database, application network client, accounts, analytics, or cloud.
   generations, thumbnails, settings, cleanup, collision-safe exports and validation.
 - `slots.rs`: window-restricted commands, blocking filesystem workers, native
   directory dialog, native drag, and shared operation guard.
-- `export.rs`: PNG encoding and `create_new` exports, including partial-file cleanup.
+- `export.rs` encodes PNGs, stages exports and publishes them without overwriting
+  existing files. `src/exports.ts` formats batch results for Activity.
 - `window.rs`: event-driven, in-memory picker geometry; bounded restore from a
   separate preference file, written on close/hide and normal quit. No screenshot paths
   or operations change.
@@ -115,12 +116,40 @@ from validated preview pixels.
 
 ## Independent exports
 
-First-run setup offers Pictures or a native folder picker; Settings changes the
-folder without moving prior exports. A create/sync/delete probe checks write access.
-Save to Device encodes only its selected region. Save Selected reads one source at
-a time, creates independent full-resolution PNGs, and reports successful paths and
-per-slot failures. `create_new` prevents overwrites; failed write/sync removes only
-that attempt’s incomplete export. Internal cleanup never touches export folders.
+First-run setup offers Pictures or a native folder picker. Rust creates, syncs
+and deletes a test file before storing the canonical path. Changing the folder
+in Settings leaves earlier exports in place.
+Opening internal storage does not resolve Pictures, which can itself be on a
+disconnected drive. After setup, Store in Slot checks the saved preference
+and internal manifest without accessing the destination.
+
+Save to Device checks the folder before selection and again when writing.
+Toolbar Save checks it before starting the batch and for each write. Both
+require an existing directory at the configured canonical path outside managed
+storage. A missing folder, regular file or redirected path fails without
+changing settings or creating directories. Reconnect or choose another folder
+in Settings and retry. Slotshot identifies the folder by path and cannot
+distinguish another volume mounted at the same path.
+
+Each export writes independent bytes to a unique `.slotshot-export-*.tmp` file
+in the destination and calls `sync_all` before publication. With
+[`persist_noclobber`](https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.persist_noclobber),
+a collision retries the same file with the next `Slotshot-<timestamp>-<suffix>.png`
+name. The locked crate uses an exclusive rename on macOS with a hard-link
+fallback, and [`MoveFileExW`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw)
+without replacement on Windows. The hard link, if needed, refers to the staged
+copy. No export links to an internal original.
+
+On failure, cleanup attempts to remove only its own temporary file. Interruption,
+volume loss or a cleanup error can leave a partial or complete temporary file,
+including an extra link after publication. Treat it as private screenshot data.
+After quitting Slotshot, verify your exports before removing any leftover you
+recognize. Slotshot never sweeps this folder. Syncing file contents does not
+guarantee survival of a power loss or a filesystem failure.
+
+Save Selected validates one original at a time and keeps completed exports
+when another slot fails. Activity shows the count, per-slot errors and saved
+paths. Any failure marks the result **Needs attention**.
 
 ## Capture engine and limits
 
@@ -168,9 +197,11 @@ encoder output before committing; PNG dimensions are validated. Metadata commits
 before obsolete PNG/thumbnail cleanup. Pre-commit failures retain the old assignment;
 post-commit cleanup errors follow the existing visible retry path.
 
-Cancellation/quit/crash leaves no pending screenshot file. Failed commits can leave
-only managed unreferenced generations/stages, bounded by reconciliation before the
-next assignment and swept on Reload/startup. Separate exports are never swept.
+Until a slot is chosen, cancellation, quit or a crash discards the pending
+capture from memory. A failed slot commit can leave unreferenced generations
+or staging files. Reconciliation checks metadata before cleanup on the next
+assignment, Reload or restart. [Export staging files](#independent-exports)
+remain outside this cleanup.
 See [measured performance and native validation](CAPTURE_PERFORMANCE.md). Apple’s
 [SCScreenshotManager](https://developer.apple.com/documentation/screencapturekit/scscreenshotmanager)
 and `SCStreamConfiguration.sourceRect` offer a modern screenshot path, but do not
@@ -293,8 +324,8 @@ visibility before native window creation. An ordinary launch shows the picker.
 No autostart dependency or setting is installed.
 
 Native capture acquires the operation lease synchronously before asynchronous
-dispatch. Preparation checks export setup only, independent of slot occupancy or
-normal multi-selection. Both native and frontend entry points use `run_capture`
+dispatch. Preparation requires setup for either destination, independent of slot
+occupancy or normal multi-selection. Both native and frontend entry points use `run_capture`
 and the same pending-destination flow. Native completion publishes a Rust-owned,
 sequence-numbered result plus a targeted `desktop-state` event; React subscribes
 then reads the current snapshot so completions are not lost during bootstrap.

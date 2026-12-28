@@ -17,9 +17,11 @@ updater or downloadable release.
 - **Native file drag:** click to select, Shift for a range, Cmd on macOS / Ctrl on
   Windows to toggle individuals. Drag an occupied thumbnail to offer all selected
   occupied PNGs together with copy semantics. Empty slots offer no files.
-- **Independent exports:** choose Pictures or another folder on first run. Change
-  it in Settings. **Save to Device** captures directly there; toolbar **Save**
-  exports selected slots individually with unique filenames and per-file results.
+- **Independent exports:** choose Pictures or another existing folder on first
+  run. After setup, **Store in Slot** works even with the export drive offline.
+  **Save to Device** writes a new capture to the chosen folder. Toolbar **Save**
+  exports each selected screenshot separately. If the folder becomes unavailable,
+  reconnect the drive or choose another folder in Settings, then retry.
 - **Clear / slot count:** permanently delete affected internal PNGs and thumbnails.
   Count reductions involving occupied slots require confirmation. Exported files
   survive replacement, Clear, and count reduction. Cleanup errors remain visible
@@ -89,6 +91,12 @@ files and shows **Needs attention**. Restore the original manifest, then choose
 If a preview is missing or damaged, Slotshot tries to rebuild it from its
 original. When that fails, Activity identifies the affected slot. Other slots
 remain usable, and Save reports each failed export alongside successful ones.
+
+Both save actions write and sync a temporary file in the chosen folder before
+publishing a complete PNG under an unused name. A crash or disconnection can
+leave a `.slotshot-export-*.tmp` file containing screenshot data. Slotshot
+never sweeps your export folder. Check [export recovery](docs/ARCHITECTURE.md#independent-exports)
+before removing leftovers.
 
 Use a disposable OS account with separate app data, settings and exports for
 native testing. Changing only the export folder leaves slot storage shared.
@@ -453,11 +461,13 @@ adopting the app. Record the OS, hardware, displays and receiving app versions.
     displays above/left of primary and mixed scaling. A 100-point region on a 2×
     capture should be 200 pixels. Inspect for clipping or captured overlay UI.
     Reconfigure displays only between captures. Check recovery after closing an overlay.
-11. In the disposable account, test unavailable/unwritable exports, disk/write
-    errors, interrupted writes, and cleanup retry. Errors must be visible, existing
-    slots/exports preserved, and partial exports removed. Test permission
-    denial only in the isolated account. Check for an actionable error and a
-    usable picker after reopening.
+11. In the disposable account, disconnect the export drive before launch and
+    during a Save to Device selection. Test Store from the picker, tray and
+    shortcut. Verify that both save actions give recovery guidance, keep the
+    configured path and work after reconnection or a folder change. Try mixed
+    and failed batches, write errors, interruption and cleanup retry. Check
+    Activity, existing files and selection. No partial file should have a final
+    PNG name. Test permission denial only in the isolated account.
 12. Quit Slotshot when done. Confirm no duplicate processes or windows remain
     and no global shortcut is still active.
 

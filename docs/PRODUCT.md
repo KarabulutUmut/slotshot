@@ -8,6 +8,8 @@ Slotshot stays local-only: no server, accounts, database, analytics, or cloud st
 
 1. Choose an export directory during first-run setup, offering OS Pictures as the
    default. Settings changes the directory and slot count (1–10, default 5).
+   After setup, Store in Slot must work without contacting the export folder,
+   including after a restart with the drive disconnected.
 2. **Store in Slot** starts region selection regardless of slot occupancy. After
    release, the existing picker enters **Choose a slot** mode. One click on any
    configured slot stores/replaces immediately, with no confirmation or automatic
@@ -23,9 +25,15 @@ Slotshot stays local-only: no server, accounts, database, analytics, or cloud st
    and starts one native file drag for all selected occupied PNGs. Empty slots
    offer no files. Copy semantics preserve internal sources.
 5. Toolbar **Save** exports selected occupied slots as independent PNG files,
-   without overwriting earlier exports. Report successes and per-file failures.
+   without overwriting earlier exports. Keep every successful file. In Activity,
+   distinguish full, partial and failed saves and explain how to address failures.
    **Clear** permanently removes selected internal images and thumbnails after
    confirmation; separately exported files remain independent.
+
+Both save actions must publish only complete, synced PNGs under unused names.
+If the destination becomes unavailable, keep the configured path and tell the
+user to reconnect the drive or choose another folder. Never recreate the path
+or silently switch destinations.
 
 ## Binding slot lifecycle
 

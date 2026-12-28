@@ -145,20 +145,14 @@ pub fn dispatch_timed(app: &AppHandle, action: &str, timing: crate::timing::Timi
             tauri::async_runtime::spawn(async move {
                 let worker = app.clone();
                 let preparation = tauri::async_runtime::spawn_blocking(move || {
-                    slots::with_store(&worker, |s| {
-                        let view = s.view();
-                        if view.export_directory.is_none() {
-                            return Ok(None);
-                        }
-                        Ok(Some(()))
-                    })
+                    slots::with_store(&worker, |s| Ok(s.configured_folder().is_ok()))
                 })
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|v| v);
                 match preparation {
-                    Ok(Some(())) => {}
-                    Ok(None) => {
+                    Ok(true) => {}
+                    Ok(false) => {
                         drop(operation);
                         show(&app);
                         publish(
