@@ -7,6 +7,23 @@ use std::{
 
 use image::{ImageFormat, RgbaImage};
 
+pub const UNAVAILABLE: &str =
+    "Export folder unavailable. Reconnect the drive or choose another folder in Settings.";
+
+pub fn folder_error(error: io::Error) -> String {
+    // tempfile errors can include the private staging path.
+    match error.kind() {
+        io::ErrorKind::StorageFull => {
+            "The export drive is full. Free up space or choose another folder in Settings.".into()
+        }
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            "Cannot write to the export folder. Check access or choose another folder in Settings."
+                .into()
+        }
+        _ => UNAVAILABLE.into(),
+    }
+}
+
 pub fn png(image: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut bytes = io::Cursor::new(Vec::new());
     image
@@ -53,13 +70,11 @@ pub fn save(directory: &Path, image: &RgbaImage) -> Result<PathBuf, String> {
 }
 
 pub fn save_bytes(directory: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
-    fs::create_dir_all(directory).map_err(|e| format!("Could not create export folder: {e}"))?;
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| format!("Could not read the system clock: {e}"))?
         .as_millis();
-    write_unique(directory, &format!("Slotshot-{timestamp}"), bytes)
-        .map_err(|e| format!("Could not save PNG in {}: {e}", directory.display()))
+    write_unique(directory, &format!("Slotshot-{timestamp}"), bytes).map_err(folder_error)
 }
 
 #[cfg(test)]

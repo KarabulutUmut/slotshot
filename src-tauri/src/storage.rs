@@ -46,11 +46,11 @@ pub struct View {
     pub slots: Vec<Option<Entry>>,
     pub revision: u64,
     pub export_directory: Option<String>,
-    pub default_directory: String,
+    pub default_directory: Option<String>,
     pub warning: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct ExportResult {
     pub saved: Vec<String>,
     pub failed: Vec<String>,
@@ -59,7 +59,6 @@ pub struct ExportResult {
 pub struct Store {
     root: PathBuf,
     config: PathBuf,
-    default_directory: PathBuf,
     manifest: Manifest,
     persisted: bool,
     settings: Settings,
@@ -146,7 +145,7 @@ fn managed_token(name: &str) -> Option<&str> {
 }
 
 impl Store {
-    pub fn open(root: PathBuf, config: PathBuf, default_directory: PathBuf) -> Result<Self> {
+    pub fn open(root: PathBuf, config: PathBuf) -> Result<Self> {
         let root = directory(&root)?;
         let config = directory(&config)?;
         let lock_path = root.join("store.lock");
@@ -176,7 +175,6 @@ impl Store {
         let mut store = Self {
             root,
             config,
-            default_directory,
             manifest: Manifest {
                 version: 1,
                 revision: 0,
@@ -286,7 +284,7 @@ impl Store {
                 .export_directory
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
-            default_directory: self.default_directory.to_string_lossy().into_owned(),
+            default_directory: None,
             warning: self.manifest.slots.iter().flatten()
                 .filter_map(|entry| self.trusted_file(&entry.token, false).err())
                 .next().map(|e| format!("A slot source is unavailable: {e}. Restore access or Clear the affected slot.")),
@@ -502,17 +500,32 @@ impl Store {
         self.commit(next, None)
     }
 
-    pub fn configure(&mut self, destination: PathBuf) -> Result<()> {
-        let destination = directory(&destination)?;
-        if destination.starts_with(&self.root) || destination.starts_with(&self.config) {
-            return Err("Choose an export directory outside Slotshot's managed storage.".into());
+    // Export folders belong to the user. Never create missing mount points or
+    // follow a replacement link into a different folder.
+    fn check_export_folder(&self, path: &Path) -> Result<PathBuf> {
+        if !fs::symlink_metadata(path)
+            .map_err(export::folder_error)?
+            .is_dir()
+        {
+            return Err(export::UNAVAILABLE.into());
         }
+        let canonical = fs::canonicalize(path).map_err(export::folder_error)?;
+        if canonical.starts_with(&self.root) || canonical.starts_with(&self.config) {
+            return Err(
+                "Choose an export folder outside Slotshot's managed storage in Settings.".into(),
+            );
+        }
+        Ok(canonical)
+    }
+
+    pub fn configure(&mut self, destination: PathBuf) -> Result<()> {
+        let destination = self.check_export_folder(&destination)?;
         let probe = tempfile::Builder::new()
             .prefix(".slotshot-check-")
             .tempfile_in(&destination)
-            .map_err(error)?;
-        probe.as_file().sync_all().map_err(error)?;
-        probe.close().map_err(error)?;
+            .map_err(export::folder_error)?;
+        probe.as_file().sync_all().map_err(export::folder_error)?;
+        probe.close().map_err(export::folder_error)?;
         let settings = Settings {
             version: 1,
             export_directory: Some(destination),
@@ -525,25 +538,30 @@ impl Store {
         sync_directory(&self.config)
     }
 
-    pub fn export_directory(&self) -> Result<PathBuf> {
-        let path = self
-            .settings
+    pub fn configured_folder(&self) -> Result<&Path> {
+        self.settings
             .export_directory
-            .as_ref()
-            .ok_or("Choose an export folder first.")?;
-        let canonical = fs::canonicalize(path).map_err(error)?;
-        if canonical.starts_with(&self.root) || canonical.starts_with(&self.config) {
-            return Err(
-                "Export directory now points into managed storage. Change it in Settings.".into(),
-            );
+            .as_deref()
+            .ok_or_else(|| "Choose an export folder first.".into())
+    }
+
+    pub fn export_directory(&self) -> Result<&Path> {
+        let path = self.configured_folder()?;
+        if self.check_export_folder(path)? != path {
+            return Err(export::UNAVAILABLE.into());
         }
-        Ok(canonical)
+        Ok(path)
+    }
+
+    pub fn save_export(&self, png: &[u8]) -> Result<PathBuf> {
+        export::save_bytes(self.export_directory()?, png)
     }
 
     pub fn export_selected(&self, ids: &[usize]) -> Result<ExportResult> {
         self.ensure_current(None)?;
         let entries = self.selected(ids)?;
-        let directory = self.export_directory()?;
+        self.export_directory()
+            .map_err(|e| format!("No PNGs saved. {e}"))?;
         let mut result = ExportResult {
             saved: vec![],
             failed: vec![],
@@ -551,7 +569,7 @@ impl Store {
         for (id, entry) in ids.iter().zip(entries) {
             let save = self
                 .original(entry)
-                .and_then(|(bytes, _)| export::save_bytes(&directory, &bytes));
+                .and_then(|(bytes, _)| self.save_export(&bytes));
             match save {
                 Ok(path) => result.saved.push(path.to_string_lossy().into_owned()),
                 Err(e) => result.failed.push(format!("Slot {id}: {e}")),
@@ -567,14 +585,16 @@ mod tests {
     use std::{collections::BTreeMap, ffi::OsString};
 
     fn try_open(temp: &tempfile::TempDir) -> Result<Store> {
-        Store::open(
-            temp.path().join("data"),
-            temp.path().join("config"),
-            temp.path().join("pictures"),
-        )
+        Store::open(temp.path().join("data"), temp.path().join("config"))
     }
     fn open(temp: &tempfile::TempDir) -> Store {
         try_open(temp).unwrap()
+    }
+
+    fn configure_exports(store: &mut Store, temp: &tempfile::TempDir) {
+        let folder = temp.path().join("exports");
+        fs::create_dir(&folder).unwrap();
+        store.configure(folder).unwrap();
     }
     fn image(color: u8) -> RgbaImage {
         RgbaImage::from_pixel(640, 480, image::Rgba([color, 20, 30, 255]))
@@ -650,7 +670,7 @@ mod tests {
     fn missing_or_malformed_manifest_blocks_live_cleanup_and_mutations() {
         let temp = tempfile::tempdir().unwrap();
         let mut store = open(&temp);
-        store.configure(temp.path().join("exports")).unwrap();
+        configure_exports(&mut store, &temp);
         store.assign(Some(5), 0, &image(5)).unwrap();
         let manifest = store.root.join("manifest.json");
         let mut saved = store.manifest.clone();
@@ -758,15 +778,86 @@ mod tests {
     fn direct_capture_export_does_not_change_internal_slots_or_revision() {
         let temp = tempfile::tempdir().unwrap();
         let mut store = open(&temp);
-        store.configure(temp.path().join("exports")).unwrap();
+        configure_exports(&mut store, &temp);
         store.assign(Some(1), 0, &image(1)).unwrap();
         let before = fs::read(store.root.join("manifest.json")).unwrap();
         let sources = store.drag_files(&[1]).unwrap();
-        let exported = crate::export::save(&store.export_directory().unwrap(), &image(2)).unwrap();
+        let exported = store.save_export(&export::png(&image(2)).unwrap()).unwrap();
         assert!(exported.is_file());
         assert_eq!(fs::read(store.root.join("manifest.json")).unwrap(), before);
         assert_eq!(store.drag_files(&[1]).unwrap(), sources);
         assert_eq!(files(&store).len(), 2);
+    }
+
+    #[test]
+    fn export_loss_after_preparation_preserves_sources_and_retries_the_chosen_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        let folder = temp.path().join("drive").join("screenshots");
+        fs::create_dir_all(&folder).unwrap();
+        store.configure(folder.clone()).unwrap();
+        store.assign(Some(1), 0, &image(1)).unwrap();
+        let before = snapshot(&store.root);
+        let settings = snapshot(&store.config);
+        let png = export::png(&image(2)).unwrap();
+        let prepared = store.export_directory().unwrap();
+        let drive = temp.path().join("drive");
+        let offline = temp.path().join("unplugged");
+        fs::rename(&drive, &offline).unwrap();
+
+        for error in [
+            store.save_export(&png).unwrap_err(),
+            store.export_selected(&[1]).unwrap_err(),
+            export::save_bytes(prepared, &png).unwrap_err(),
+        ] {
+            assert!(error.contains("Settings"), "{error}");
+        }
+        assert!(store.configure(folder.clone()).is_err());
+        assert!(!drive.exists());
+        assert!(snapshot(&store.config) == settings);
+        fs::rename(&offline, &drive).unwrap();
+        let saved = store.save_export(&png).unwrap();
+        assert_eq!(fs::read(&saved).unwrap(), png);
+        let selected = store.export_selected(&[1]).unwrap();
+        assert_eq!(selected.saved.len(), 1);
+        assert_eq!(
+            fs::read(&selected.saved[0]).unwrap(),
+            export::png(&image(1)).unwrap()
+        );
+
+        fs::rename(&folder, &offline).unwrap();
+        fs::write(&folder, b"keep").unwrap();
+        assert!(store.save_export(&png).unwrap_err().contains("Settings"));
+        assert!(store.export_selected(&[1]).is_err());
+        assert_eq!(fs::read(&folder).unwrap(), b"keep");
+        assert!(snapshot(&store.config) == settings);
+        let other = temp.path().join("new folder");
+        fs::create_dir(&other).unwrap();
+        store.configure(other.clone()).unwrap();
+        let saved = store.save_export(&png).unwrap();
+        assert_eq!(saved.parent().unwrap(), fs::canonicalize(other).unwrap());
+        assert_eq!(fs::read(saved).unwrap(), png);
+        assert!(snapshot(&store.root) == before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_export_folder_cannot_redirect_screenshots() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        let folder = temp.path().join("exports");
+        let other = temp.path().join("other");
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&other).unwrap();
+        store.configure(folder.clone()).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        for target in [&other, &store.root, &store.config] {
+            std::os::unix::fs::symlink(target, &folder).unwrap();
+            let before = snapshot(target);
+            assert!(store.save_export(&export::png(&image(1)).unwrap()).is_err());
+            assert!(snapshot(target) == before);
+            fs::remove_file(&folder).unwrap();
+        }
     }
 
     #[test]
@@ -876,7 +967,7 @@ mod tests {
     fn invalid_originals_block_drag_and_only_their_own_export() {
         let temp = tempfile::tempdir().unwrap();
         let mut store = open(&temp);
-        store.configure(temp.path().join("exports")).unwrap();
+        configure_exports(&mut store, &temp);
         store.assign(Some(1), 0, &image(1)).unwrap();
         store.assign(Some(2), 1, &image(2)).unwrap();
         let entry = store.selected(&[1]).unwrap()[0];
@@ -982,7 +1073,7 @@ mod tests {
     fn exports_are_independent_collision_safe_and_not_removed_by_slot_changes() {
         let temp = tempfile::tempdir().unwrap();
         let mut store = open(&temp);
-        store.configure(temp.path().join("exports")).unwrap();
+        configure_exports(&mut store, &temp);
         store.assign(Some(1), 0, &image(1)).unwrap();
         store.assign(Some(2), 1, &image(2)).unwrap();
         let result = store.export_selected(&[1, 2]).unwrap();
@@ -1081,7 +1172,7 @@ mod tests {
         assert!(store.drag_files(&[1, 3]).is_err());
         let result = store.export_selected(&[1, 3]);
         assert!(result.is_err()); // Initial setup is required.
-        store.configure(temp.path().join("exports")).unwrap();
+        configure_exports(&mut store, &temp);
         let partial = store.export_selected(&[1, 3]).unwrap();
         assert_eq!(partial.saved.len(), 1);
         assert_eq!(partial.failed.len(), 1);
@@ -1091,14 +1182,7 @@ mod tests {
     fn rejects_untrusted_metadata_and_parallel_instances_without_cleanup() {
         let temp = tempfile::tempdir().unwrap();
         let store = open(&temp);
-        assert!(
-            Store::open(
-                store.root.clone(),
-                store.config.clone(),
-                temp.path().join("exports")
-            )
-            .is_err()
-        );
+        assert!(try_open(&temp).is_err());
         let mut invalid = store.manifest.clone();
         invalid.slots[0] = Some(Entry {
             token: "../../outside".into(),
@@ -1113,14 +1197,7 @@ mod tests {
         let orphan = store.path("777", false);
         fs::write(&orphan, b"keep until metadata can be read").unwrap();
         drop(store);
-        assert!(
-            Store::open(
-                temp.path().join("data"),
-                temp.path().join("config"),
-                temp.path().join("exports")
-            )
-            .is_err()
-        );
+        assert!(try_open(&temp).is_err());
         assert!(orphan.exists());
     }
 

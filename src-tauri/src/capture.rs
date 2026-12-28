@@ -2,6 +2,7 @@ use crate::{
     export,
     region::Selection,
     slots::{self, SlotState},
+    storage::Store,
     timing::Timing,
 };
 use serde::{Deserialize, Serialize};
@@ -484,10 +485,7 @@ async fn capture(
                 }
             }
             None => {
-                let path = export::save_bytes(
-                    &slots::with_store(&worker, |s| s.export_directory())?,
-                    &png,
-                )?;
+                let path = slots::with_store(&worker, |s| s.save_export(&png))?;
                 Outcome::Saved {
                     path: path.to_string_lossy().into_owned(),
                     width,
@@ -518,6 +516,15 @@ pub fn active(app: &AppHandle) -> bool {
     app.state::<CaptureState>().busy.load(Ordering::Acquire)
 }
 
+fn prepare_capture(store: &Store, destination: Destination) -> Result<u64, String> {
+    // Setup is mandatory for both actions. Only Save needs the drive online.
+    match destination {
+        Destination::Store => store.configured_folder()?,
+        Destination::Save => store.export_directory()?,
+    };
+    store.current_revision()
+}
+
 pub async fn run_capture(
     app: &AppHandle,
     destination: Destination,
@@ -537,10 +544,7 @@ pub async fn run_capture(
     };
     let worker = app.clone();
     let revision = tauri::async_runtime::spawn_blocking(move || {
-        slots::with_store(&worker, |s| {
-            s.export_directory()?;
-            s.current_revision()
-        })
+        slots::with_store(&worker, |s| prepare_capture(s, destination))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -726,6 +730,57 @@ async fn await_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn setup_is_required_but_a_disconnected_folder_does_not_block_store() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("slots");
+        let config = temp.path().join("config");
+        let pictures = temp.path().join("pictures");
+        let open = || Store::open(root.clone(), config.clone()).unwrap();
+        let mut store = open();
+        for destination in [Destination::Store, Destination::Save] {
+            assert!(
+                prepare_capture(&store, destination)
+                    .unwrap_err()
+                    .contains("Choose")
+            );
+        }
+        fs::create_dir(&pictures).unwrap();
+        store.configure(pictures.clone()).unwrap();
+        let settings = fs::read(config.join("settings.json")).unwrap();
+        assert_eq!(prepare_capture(&store, Destination::Save).unwrap(), 0);
+        drop(store);
+
+        let offline = temp.path().join("offline");
+        fs::rename(&pictures, &offline).unwrap();
+        let mut store = open();
+        let revision = prepare_capture(&store, Destination::Store).unwrap();
+        let image = image::RgbaImage::new(32, 18);
+        store.assign(Some(3), revision, &image).unwrap();
+        assert!(
+            prepare_capture(&store, Destination::Save)
+                .unwrap_err()
+                .contains("Settings")
+        );
+        assert!(!pictures.exists());
+        fs::write(&pictures, b"not a folder").unwrap();
+        assert_eq!(prepare_capture(&store, Destination::Store).unwrap(), 1);
+        assert!(prepare_capture(&store, Destination::Save).is_err());
+        assert_eq!(fs::read(&pictures).unwrap(), b"not a folder");
+        assert_eq!(fs::read(config.join("settings.json")).unwrap(), settings);
+
+        fs::remove_file(&pictures).unwrap();
+        fs::rename(offline, &pictures).unwrap();
+        assert_eq!(prepare_capture(&store, Destination::Save).unwrap(), 1);
+        fs::remove_file(root.join("manifest.json")).unwrap();
+        assert!(
+            prepare_capture(&store, Destination::Store)
+                .unwrap_err()
+                .contains("preserved")
+        );
+    }
 
     fn session(phase: Phase) -> Session {
         let (sender, _) = tauri::async_runtime::channel(4);

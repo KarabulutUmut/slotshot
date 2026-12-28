@@ -47,9 +47,6 @@ pub fn with_store<T>(
                 .map_err(|e| e.to_string())?
                 .join("slots-v1"),
             app.path().app_config_dir().map_err(|e| e.to_string())?,
-            app.path()
-                .picture_dir()
-                .map_err(|e| format!("Could not locate Pictures: {e}"))?,
         )?);
     }
     action(guard.as_mut().ok_or("Storage is unavailable.")?)
@@ -69,8 +66,16 @@ pub async fn slot_view(app: AppHandle, window: WebviewWindow) -> Result<View, St
     tauri::async_runtime::spawn_blocking(move || {
         with_store(&app, |s| {
             s.reload()?;
-            // No cleanup while a drag/capture owns immutable source generations.
             let mut view = s.view();
+            // Pictures may itself be redirected to a disconnected drive.
+            if view.export_directory.is_none() {
+                view.default_directory = app
+                    .path()
+                    .picture_dir()
+                    .ok()
+                    .map(|p| p.to_string_lossy().into_owned());
+            }
+            // No cleanup while a drag/capture owns immutable source generations.
             if !app.state::<SlotState>().active.load(Ordering::Acquire)
                 && let Err(error) = s.reconcile()
             {
@@ -159,13 +164,15 @@ pub async fn configure_exports(
 ) -> Result<bool, String> {
     main_only(&window)?;
     let _operation = app.state::<SlotState>().begin()?;
-    let default = app.path().picture_dir().map_err(|e| e.to_string())?;
     let destination = if use_default {
-        Some(default)
+        Some(
+            app.path()
+                .picture_dir()
+                .map_err(|_| "Pictures is unavailable. Choose another folder.")?,
+        )
     } else {
         rfd::AsyncFileDialog::new()
             .set_title("Choose Slotshot export folder")
-            .set_directory(default)
             .pick_folder()
             .await
             .map(|file| file.path().to_path_buf())
@@ -271,12 +278,7 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("slots");
-        let mut store = Store::open(
-            root.clone(),
-            temp.path().join("config"),
-            temp.path().join("pictures"),
-        )
-        .unwrap();
+        let mut store = Store::open(root.clone(), temp.path().join("config")).unwrap();
         store
             .assign(Some(1), 0, &image::RgbaImage::new(32, 18))
             .unwrap();

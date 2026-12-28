@@ -25,7 +25,7 @@ type SlotView = {
   slots: (Entry | null)[];
   revision: number;
   exportDirectory: string | null;
-  defaultDirectory: string;
+  defaultDirectory: string | null;
   warning: string | null;
 };
 type DesktopView = {
@@ -542,12 +542,19 @@ function Picker() {
           </p>
           <h3>General</h3>
           <div className="folder-path">
-            {view.exportDirectory ?? view.defaultDirectory}
+            {view.exportDirectory ??
+              view.defaultDirectory ??
+              "Pictures unavailable"}
           </div>
+          {setup && failure && (
+            <p role="alert" className="warning">
+              {message}
+            </p>
+          )}
           <div className="settings-actions">
             {setup && (
               <button
-                disabled={!ready}
+                disabled={!ready || !view.defaultDirectory}
                 onClick={() =>
                   void run(async () => {
                     await invoke("configure_exports", { useDefault: true });
