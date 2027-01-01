@@ -20,7 +20,13 @@ import {
 import RegionOverlay from "./RegionOverlay";
 import { exportFeedback, type ExportResult } from "./exports";
 import { loadThumbnail } from "./thumbnail";
-import { selectSlot, destinationSlot, type SelectionState } from "./selection";
+import {
+  crossedDragThreshold,
+  selectSlot,
+  destinationSlot,
+  type SelectionState,
+  type SlotPress,
+} from "./selection";
 import { fitSlots, nextSlotIndex } from "./layout";
 import "./App.css";
 
@@ -196,13 +202,8 @@ function Picker() {
   const viewport = useRef<HTMLDivElement>(null);
   const [message, setMessage] = useState(native ? "Loading local slots…" : "");
   const inFlight = useRef(false);
-  const press = useRef<{
-    x: number;
-    y: number;
-    id: number;
-    ids: number[];
-    dragged: boolean;
-  } | null>(null);
+  const press = useRef<SlotPress | null>(null);
+  const suppressClick = useRef(false);
   const grid = useRef<HTMLDivElement>(null);
   const mac = /Mac/i.test(navigator.userAgent);
 
@@ -434,45 +435,54 @@ function Picker() {
   };
 
   const pointerDown = (event: PointerEvent<HTMLButtonElement>, id: number) => {
-    if (event.button !== 0 || busy) return;
-    const next = selectSlot(
-      selection,
-      id,
-      { shift: event.shiftKey, toggle: mac ? event.metaKey : event.ctrlKey },
-      true,
-    );
-    setSelection(next);
+    if (event.button !== 0 || !event.isPrimary || (busy && !pending)) return;
     press.current = {
       x: event.clientX,
       y: event.clientY,
       id,
-      ids: next.ids,
-      dragged: false,
+      pointerId: event.pointerId,
     };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const pointerMove = (event: PointerEvent<HTMLButtonElement>) => {
     const start = press.current;
-    if (
-      !start ||
-      start.dragged ||
-      !(event.buttons & 1) ||
-      !ready ||
-      !view?.slots[start.id - 1]
-    )
-      return;
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 7)
-      return;
-    start.dragged = true;
+    if (!start || !crossedDragThreshold(start, event)) return;
+    press.current = null;
+    suppressClick.current = true;
     event.currentTarget.releasePointerCapture(event.pointerId);
-    const ids = start.ids.filter((id) => view.slots[id - 1]);
+    // A movement during destination choice must never replace a screenshot.
+    if (pending || !ready || !view?.slots[start.id - 1]) return;
+    const next = selectSlot(
+      selection,
+      start.id,
+      { shift: false, toggle: false },
+      true,
+    );
+    const ids = next.ids.filter((id) => view.slots[id - 1]);
+    setSelection(next);
     setDragging(true);
-    void run(() => invoke<string>("drag_slots", { ids }));
+    void run(async () => {
+      const dropped = await invoke<boolean>("drag_slots", { ids });
+      return dropped
+        ? "Files offered to destination."
+        : "Drag cancelled or rejected.";
+    });
   };
 
   return (
-    <main className={`picker ${native && mac ? "mac-native" : ""}`}>
+    <main
+      className={`picker ${native && mac ? "mac-native" : ""}`}
+      onPointerDownCapture={() => {
+        suppressClick.current = false;
+      }}
+      onClickCapture={(event) => {
+        if (suppressClick.current && event.detail !== 0) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+    >
       <header className="picker-header" data-tauri-drag-region>
         <h1 className="sr-only">Slotshot</h1>
         <div className="capture-actions">
@@ -661,41 +671,23 @@ function Picker() {
                 disabled={(busy && !pending) || committing}
                 onContextMenu={(e) => e.preventDefault()}
                 onDragStart={(e) => e.preventDefault()}
-                onPointerDown={(e) => {
-                  if (!pending) pointerDown(e, id);
-                }}
+                onPointerDown={(e) => pointerDown(e, id)}
                 onPointerMove={pointerMove}
-                onPointerCancel={() => {
-                  press.current = null;
-                }}
-                onPointerUp={(e) => {
-                  if (pending) return;
-                  const start = press.current;
-                  if (
-                    start &&
-                    !start.dragged &&
-                    !e.shiftKey &&
-                    !(mac ? e.metaKey : e.ctrlKey)
-                  )
-                    setSelection(
-                      selectSlot(selection, id, {
-                        shift: false,
-                        toggle: false,
-                      }),
-                    );
+                onLostPointerCapture={(e) => {
+                  if (press.current?.pointerId === e.pointerId)
+                    press.current = null;
                 }}
                 onClick={(e) => {
                   if (pending) {
                     void chooseDestination(id);
                     return;
                   }
-                  if (e.detail === 0)
-                    setSelection(
-                      selectSlot(selection, id, {
-                        shift: e.shiftKey,
-                        toggle: mac ? e.metaKey : e.ctrlKey,
-                      }),
-                    );
+                  setSelection(
+                    selectSlot(selection, id, {
+                      shift: e.shiftKey,
+                      toggle: mac ? e.metaKey : e.ctrlKey,
+                    }),
+                  );
                 }}
               >
                 <span className="slot-number">{id}</span>

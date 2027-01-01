@@ -1,5 +1,23 @@
 export type SelectionState = { ids: number[]; anchor: number | null };
 export type Modifiers = { shift: boolean; toggle: boolean };
+export type SlotPress = { id: number; pointerId: number; x: number; y: number };
+
+// Keep the click (including its modifiers) undecided until the pointer is up.
+export function crossedDragThreshold(
+  press: SlotPress,
+  event: {
+    pointerId: number;
+    clientX: number;
+    clientY: number;
+    buttons: number;
+  },
+) {
+  return (
+    event.pointerId === press.pointerId &&
+    (event.buttons & 1) !== 0 &&
+    Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 7
+  );
+}
 
 export function selectSlot(
   current: SelectionState,
