@@ -1,9 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
-import ShortcutSettings from "./ShortcutSettings";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent,
@@ -18,16 +18,21 @@ import {
   type Outcome,
 } from "./capture";
 import RegionOverlay from "./RegionOverlay";
+import Settings from "./Settings";
+import Icon from "./Icon";
+import { reportActivity, type Activity, type Task } from "./activity";
 import { exportFeedback, type ExportResult } from "./exports";
 import { loadThumbnail } from "./thumbnail";
+import { useActionFocus } from "./useActionFocus";
 import {
   crossedDragThreshold,
   selectSlot,
+  destinationHint,
   destinationSlot,
   type SelectionState,
   type SlotPress,
 } from "./selection";
-import { fitSlots, nextSlotIndex } from "./layout";
+import { fitSlots, nextSlotIndex, previewFit } from "./layout";
 import "./App.css";
 
 type Entry = { token: string; width: number; height: number };
@@ -38,7 +43,12 @@ type SlotView = {
   defaultDirectory: string | null;
   warning: string | null;
 };
-type Confirmation = { text: string; action: () => void };
+type Confirmation = {
+  title: string;
+  button: string;
+  screenshots: number;
+  action: () => void;
+};
 const preview: SlotView = {
   slots: Array.from({ length: 5 }, () => null),
   revision: 0,
@@ -46,6 +56,7 @@ const preview: SlotView = {
   defaultDirectory: "Pictures",
   warning: null,
 };
+const emptySelection: SelectionState = { ids: [], anchor: null };
 
 function withRefreshError(message: string | null, error: unknown) {
   const reason = String(error);
@@ -59,85 +70,42 @@ export default function App() {
   return <Picker />;
 }
 
-function Confirm({ value, close }: { value: Confirmation; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
-  return (
-    <dialog ref={dialog} className="confirmation" onCancel={close}>
-      <h2>Confirm permanent change</h2>
-      <p>{value.text}</p>
-      <div className="dialog-actions">
-        <button autoFocus onClick={close}>
-          Cancel
-        </button>
-        <button
-          className="danger"
-          onClick={() => {
-            close();
-            value.action();
-          }}
-        >
-          Continue
-        </button>
-      </div>
-    </dialog>
-  );
-}
-
-function Icon({
-  name,
-}: {
-  name: "capture" | "save" | "clear" | "settings" | "plus";
-}) {
-  const paths = {
-    capture: "M5 2H2v3m9-3h3v3M2 11v3h3m9-3v3h-3M5 8h6M8 5v6",
-    save: "M8 2v8m-3-3 3 3 3-3M2 10v4h12v-4",
-    clear: "M2 4h12M6 4V2h4v2M4 4l1 10h6l1-10M7 6v5m2-5v5",
-    settings:
-      "m6 2 .5-1h3L10 2l1 .6 1.2.1 1.5 2.6-.5 1.1v1.2l.5 1.1-1.5 2.6-1.2.1-1 .6-.5 1h-3l-.5-1-1-.6-1.2-.1L2.3 9.7l.5-1.1V7.4l-.5-1.1 1.5-2.6L5 3.6 6 3M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0",
-    plus: "M8 3v10M3 8h10",
-  };
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.25"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d={paths[name]} />
-    </svg>
-  );
-}
-
 function Sheet({
   children,
   close,
   label,
+  confirm = false,
 }: {
   children: ReactNode;
   close?: () => void;
   label: string;
+  confirm?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, [label]);
   return (
     <dialog
       ref={dialog}
-      className="settings"
+      className={confirm ? "confirmation" : "panel"}
       aria-label={label}
       onCancel={(event) => {
-        if (close) close();
-        else event.preventDefault();
+        event.preventDefault();
+        close?.();
       }}
     >
-      {children}
+      <div className="panel-title" data-tauri-drag-region>
+        <h2>{label}</h2>
+        {!confirm && close && (
+          <button className="primary" onClick={close}>
+            Done
+          </button>
+        )}
+      </div>
+      <div className="panel-body">{children}</div>
     </dialog>
   );
 }
@@ -145,42 +113,57 @@ function Sheet({
 function Thumbnail({
   id,
   token,
+  fit,
   report,
 }: {
   id: number;
   token: string;
+  fit: "contain" | "cover";
   report: (id: number, failed: boolean) => void;
 }) {
   const [url, setUrl] = useState<string>();
+  const [failed, setFailed] = useState(false);
   useEffect(
     () =>
       loadThumbnail(
         invoke<ArrayBuffer>("slot_thumbnail", { id, token }),
         setUrl,
-        (failed) => report(id, failed),
+        setFailed,
       ),
-    [id, token, report],
+    [id, token],
   );
+  useEffect(() => {
+    if (!failed) return;
+    report(id, true);
+    return () => report(id, false);
+  }, [failed, id, report]);
+  if (failed)
+    return (
+      <span className="thumbnail-error">
+        <Icon name="warning" />
+        Preview unavailable
+      </span>
+    );
   return url ? (
-    <img src={url} alt="" draggable={false} />
-  ) : (
-    <span className="thumbnail-loading">Preview unavailable</span>
-  );
+    <img
+      src={url}
+      alt=""
+      draggable={false}
+      style={{ objectFit: fit }}
+      onError={() => setFailed(true)}
+    />
+  ) : null;
 }
 
 function Picker() {
   const native = isTauri();
+  const mac = /Mac/i.test(navigator.userAgent);
   const [view, setView] = useState<SlotView | null>(native ? null : preview);
-  const [selection, setSelection] = useState<SelectionState>({
-    ids: [],
-    anchor: null,
-  });
+  const [selection, setSelection] = useState(emptySelection);
   const [previewVersion, setPreviewVersion] = useState(0);
   const [failedPreviews, setFailedPreviews] = useState<number[]>([]);
-  const previewWarning = failedPreviews.length
-    ? `Preview unavailable for slot${failedPreviews.length === 1 ? "" : "s"} ${failedPreviews.join(", ")}. Check the original PNG and folder access, then choose Reload.`
-    : "";
   const [localBusy, setBusy] = useState(false);
+  const rememberAction = useActionFocus(localBusy);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [pending, setPending] = useState<Extract<
     Outcome,
@@ -188,24 +171,51 @@ function Picker() {
   > | null>(null);
   const choosing = useRef(false);
   const [committing, setCommitting] = useState(false);
-  const busy = localBusy || nativeBusy;
   const desktopSequence = useRef(0);
   const loadSequence = useRef(0);
   const [settings, setSettings] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const [failure, setFailure] = useState(false);
-  const warning = [view?.warning, previewWarning].filter(Boolean).join(" ");
-  const needsAttention = failure || !!warning;
   const [details, setDetails] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [layout, setLayout] = useState(() => fitSlots(5, 624, 156));
+  const [hasDropped, setHasDropped] = useState(false);
+  const [layout, setLayout] = useState(() => fitSlots(5, 572, 90));
   const viewport = useRef<HTMLDivElement>(null);
-  const [message, setMessage] = useState(native ? "Loading local slots…" : "");
+  const grid = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLElement>(null);
+  const restoreFocus = useRef<HTMLElement | null>(null);
+  const focusSlot = useRef<number | null>(null);
   const inFlight = useRef(false);
   const press = useRef<SlotPress | null>(null);
   const suppressClick = useRef(false);
-  const grid = useRef<HTMLDivElement>(null);
-  const mac = /Mac/i.test(navigator.userAgent);
+  const [{ message, issues }, setActivity] = useState<Activity>({
+    message: "",
+    issues: {},
+  });
+  const report = useCallback((task: Task, text: string, failed = false) => {
+    setActivity((current) => reportActivity(current, task, text, failed));
+  }, []);
+  const previewWarning = failedPreviews.length
+    ? `Preview unavailable for slot${failedPreviews.length === 1 ? "" : "s"} ${failedPreviews.join(", ")}. Check the original PNG and folder access, then choose Reload.`
+    : "";
+  const warning = [...Object.values(issues), view?.warning, previewWarning]
+    .filter(Boolean)
+    .join("\n");
+  const count = view?.slots.length ?? 5;
+  const occupied = selection.ids.filter((id) => view?.slots[id - 1]);
+  const busy = localBusy || nativeBusy;
+  const ready = native && !!view && !busy;
+  const setup = native && !!view && !view.exportDirectory;
+  const panel = details
+    ? "activity"
+    : setup
+      ? "setup"
+      : settings && view
+        ? "settings"
+        : null;
+  const presented = useRef<{ slots: number; panel: string | null }>({
+    slots: 5,
+    panel: null,
+  });
 
   const refresh = useCallback(async () => {
     if (!native) return;
@@ -216,13 +226,13 @@ function Picker() {
     } catch (error) {
       if (sequence !== loadSequence.current) return;
       setView(null);
-      setSelection({ ids: [], anchor: null });
+      setSelection(emptySelection);
       throw error;
     }
     if (sequence !== loadSequence.current) return;
     setView(next);
     setSelection((current) => ({
-      ids: current.ids.filter((id) => id <= next.slots.length),
+      ids: current.ids.filter((id) => !!next.slots[id - 1]),
       anchor:
         current.anchor !== null && current.anchor <= next.slots.length
           ? current.anchor
@@ -232,23 +242,12 @@ function Picker() {
 
   useEffect(() => {
     if (!native) return;
-    let disposed = false;
-    void refresh()
-      .then(() => {
-        if (!disposed && desktopSequence.current === 0) setMessage("");
-      })
-      .catch((e: unknown) => {
-        if (!disposed) {
-          setMessage(String(e));
-          setFailure(true);
-        }
-      });
+    void refresh().catch((e: unknown) => report("storage", String(e), true));
     return () => {
-      disposed = true;
       // Invalidate an in-flight bootstrap read when React tears down this effect.
       loadSequence.current += 1;
     };
-  }, [native, refresh]);
+  }, [native, refresh, report]);
 
   const reportPreview = useCallback((id: number, failed: boolean) => {
     setFailedPreviews((ids) =>
@@ -262,33 +261,43 @@ function Picker() {
       if (!next) return;
       desktopSequence.current = next.sequence;
       setNativeBusy(next.busy || next.refresh);
-      if (next.busy) {
-        setSettings(false);
+      if (next.busy || next.settings) {
+        // A tray or shortcut capture has no initiating toolbar button.
+        if (!restoreFocus.current) {
+          const active = document.activeElement;
+          restoreFocus.current =
+            active instanceof HTMLButtonElement &&
+            active.matches(".slot, .toolbar button")
+              ? active
+              : (toolbar.current?.querySelector<HTMLButtonElement>(
+                  ".primary",
+                ) ?? null);
+        }
+        setSettings(next.settings);
         setConfirmation(null);
         setDetails(false);
+        if (press.current) suppressClick.current = true;
+        press.current = null;
       }
-      if (next.settings) setSettings(true);
-      if (next.message) {
-        setMessage(next.message);
-        setFailure(next.error);
-      }
-      if (next.error) setDetails(true);
+      if (next.message) report("capture", next.message, next.error);
       setPending(next.pending);
-      choosing.current = false;
+      // The completion can arrive before React removes the old key listener.
+      // Only a new destination session may unlock another submission.
+      if (next.pending) choosing.current = false;
       setCommitting(false);
-      if (next.selection) setSelection(next.selection);
+      if (next.selection) {
+        setSelection(next.selection);
+        focusSlot.current = next.selection.anchor;
+      }
       if (next.refresh) {
         void refresh()
-          .catch((e: unknown) => {
-            setFailure(true);
-            setMessage(withRefreshError(next.message, e));
-          })
+          .catch((e: unknown) => report("storage", String(e), true))
           .finally(() => {
             if (next.sequence === desktopSequence.current) setNativeBusy(false);
           });
       }
     },
-    [refresh],
+    [refresh, report],
   );
 
   useEffect(() => {
@@ -305,65 +314,33 @@ function Picker() {
       .then(() => invoke<DesktopView>("desktop_view"))
       .then(apply)
       .catch((e: unknown) => {
-        if (!disposed) {
-          setMessage(String(e));
-          setFailure(true);
-        }
+        if (!disposed) report("window", String(e), true);
       });
     return () => {
       disposed = true;
       void unlisten.then((fn) => fn());
     };
-  }, [native, applyDesktop]);
+  }, [native, applyDesktop, report]);
 
-  const run = async (action: () => Promise<string | void>) => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setBusy(true);
-    setFailure(false);
-    try {
-      const result = await action();
-      if (result !== undefined) setMessage(result);
-    } catch (e) {
-      setFailure(true);
-      setMessage(String(e));
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-      setDragging(false);
-    }
-  };
+  useLayoutEffect(() => {
+    if (
+      !native ||
+      (presented.current.slots === count && presented.current.panel === panel)
+    )
+      return;
+    presented.current = { slots: count, panel };
+    void invoke("desktop_view", { layout: presented.current }).catch(
+      (error: unknown) => report("window", String(error), true),
+    );
+  }, [native, count, panel, report]);
 
-  const change = (action: () => Promise<void | boolean>, success: string) =>
-    run(async () => {
-      let message = success;
-      try {
-        if ((await action()) === false) return "Folder selection cancelled.";
-      } catch (e) {
-        // A failed sync or cleanup can follow a successful metadata write.
-        setFailure(true);
-        message = String(e);
-      }
-      try {
-        await refresh();
-      } catch (e) {
-        setFailure(true);
-        return withRefreshError(message, e);
-      }
-      return message;
-    });
-
-  const occupied = selection.ids.filter((id) => view?.slots[id - 1]);
-  const ready = native && !!view && !busy;
-  const setup = !!view && !view.exportDirectory;
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = viewport.current;
     if (!element) return;
     const observer = new ResizeObserver(([entry]) => {
       setLayout(
         fitSlots(
-          view?.slots.length ?? 5,
+          count,
           entry.contentRect.width - 8,
           entry.contentRect.height - 8,
         ),
@@ -371,7 +348,46 @@ function Picker() {
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [view?.slots.length]);
+  }, [count]);
+
+  const run = async (task: Task, action: () => Promise<string | void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    rememberAction();
+    setBusy(true);
+    try {
+      const result = await action();
+      if (result !== undefined) report(task, result);
+    } catch (e) {
+      report(task, String(e), true);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+      setDragging(false);
+    }
+  };
+
+  const change = (
+    action: () => Promise<void | boolean>,
+    success: string,
+    task: Task = "storage",
+  ) =>
+    run(task, async () => {
+      let error: string | null = null;
+      try {
+        if ((await action()) === false) return;
+      } catch (e) {
+        // A failed sync or cleanup can follow a successful metadata write.
+        error = String(e);
+      }
+      try {
+        await refresh();
+      } catch (e) {
+        throw withRefreshError(error, e);
+      }
+      if (error) throw error;
+      return success;
+    });
 
   const chooseDestination = useCallback(
     async (slot: number | null) => {
@@ -385,34 +401,85 @@ function Picker() {
         if (sequence !== desktopSequence.current) return;
         choosing.current = false;
         setCommitting(false);
-        setMessage(String(error));
-        setFailure(true);
+        report("capture", String(error), true);
       }
     },
-    [pending],
+    [pending, report],
   );
 
-  useEffect(() => {
-    if (!pending) return;
-    grid.current?.querySelector<HTMLButtonElement>(".slot")?.focus();
+  const deselect = useCallback(() => {
+    const first = selection.ids[0];
+    const slot =
+      first &&
+      grid.current?.querySelectorAll<HTMLButtonElement>(".slot")[first - 1];
+    if (slot) slot.focus();
+    setSelection(emptySelection);
+  }, [selection]);
+
+  useLayoutEffect(() => {
+    if (panel || confirmation) return;
+    const buttons = grid.current?.querySelectorAll<HTMLButtonElement>(".slot");
+    if (pending) {
+      if (!committing) buttons?.[0]?.focus();
+      return;
+    }
+    if (!ready) return;
+    const target = focusSlot.current
+      ? buttons?.[focusSlot.current - 1]
+      : restoreFocus.current;
+    if (target?.isConnected && !target.matches(":disabled")) target.focus();
+    else if (focusSlot.current || restoreFocus.current)
+      toolbar.current?.querySelector("button")?.focus();
+    restoreFocus.current = null;
+    focusSlot.current = null;
+  }, [pending, committing, ready, panel, confirmation, count]);
+
+  useLayoutEffect(() => {
+    if (panel || confirmation || (!pending && !selection.ids.length)) return;
     const keydown = (event: KeyboardEvent) => {
-      if (event.repeat || event.metaKey || event.ctrlKey || event.altKey)
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        (event.target instanceof Element &&
+          event.target.closest(
+            "dialog, input, textarea, select, [contenteditable]",
+          ))
+      )
         return;
-      const slot = destinationSlot(event.key, view?.slots.length ?? 0);
-      if (event.key === "Escape" || slot !== null) {
+      if (pending) {
+        const slot = destinationSlot(event.key, view?.slots.length ?? 0);
+        if (event.key === "Escape" || slot !== null) {
+          event.preventDefault();
+          void chooseDestination(slot);
+        }
+      } else if (event.key === "Escape" && !busy) {
         event.preventDefault();
-        void chooseDestination(event.key === "Escape" ? null : slot);
+        deselect();
       }
     };
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
-  }, [pending, view?.slots.length, chooseDestination]);
+  }, [
+    panel,
+    confirmation,
+    pending,
+    selection.ids.length,
+    busy,
+    view?.slots.length,
+    chooseDestination,
+    deselect,
+  ]);
 
-  const capture = (destination: Destination) => {
-    if (!view) return;
-    void run(() => captureRegion(destination).then(applyDesktop));
+  const capture = (destination: Destination, button: HTMLButtonElement) => {
+    if (!ready || setup) return;
+    restoreFocus.current = button;
+    void run("capture", () => captureRegion(destination).then(applyDesktop));
   };
-
   const changeCount = (count: number) => {
     if (!view || count === view.slots.length) return;
     const affected = view.slots.slice(count).filter(Boolean).length;
@@ -428,7 +495,9 @@ function Picker() {
       );
     if (affected)
       setConfirmation({
-        text: `Reduce to ${count} slots? Permanently delete ${affected} screenshot${affected === 1 ? "" : "s"} and their thumbnails above slot ${count}. Exported files are kept.`,
+        title: `Remove slot ${view.slots.length}?`,
+        button: "Remove slot",
+        screenshots: affected,
         action,
       });
     else action();
@@ -436,6 +505,9 @@ function Picker() {
 
   const pointerDown = (event: PointerEvent<HTMLButtonElement>, id: number) => {
     if (event.button !== 0 || !event.isPrimary || (busy && !pending)) return;
+    // WebKit can otherwise drop keyboard focus entirely on mouse-down.
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
     press.current = {
       x: event.clientX,
       y: event.clientY,
@@ -462,17 +534,86 @@ function Picker() {
     const ids = next.ids.filter((id) => view.slots[id - 1]);
     setSelection(next);
     setDragging(true);
-    void run(async () => {
+    void run("drag", async () => {
       const dropped = await invoke<boolean>("drag_slots", { ids });
+      if (dropped) setHasDropped(true);
       return dropped
         ? "Files offered to destination."
         : "Drag cancelled or rejected.";
     });
   };
 
+  const save = () =>
+    void run("export", async () => {
+      let result: ExportResult;
+      try {
+        result = await invoke<ExportResult>("save_slots", { ids: occupied });
+      } catch (error) {
+        throw `Saved 0 of ${occupied.length} PNG${occupied.length === 1 ? "" : "s"}.\n${String(error)}`;
+      }
+      const feedback = exportFeedback(result);
+      if (feedback.failure) throw feedback.message;
+      return feedback.message;
+    });
+  const clear = () =>
+    setConfirmation({
+      title:
+        occupied.length === 1
+          ? `Clear slot ${occupied[0]}?`
+          : `Clear ${occupied.length} screenshots?`,
+      button: "Clear",
+      screenshots: occupied.length,
+      action: () => {
+        focusSlot.current = occupied[0];
+        void change(
+          () =>
+            invoke<void>("clear_slots", {
+              ids: occupied,
+              revision: view?.revision,
+            }),
+          "Selected screenshots cleared.",
+        );
+      },
+    });
+  const openSettings = () => {
+    setDetails(false);
+    setSettings(true);
+  };
+  const reload = () =>
+    void run("storage", async () => {
+      await refresh();
+      // Retry even if a repaired preview kept its generation token.
+      setPreviewVersion((version) => version + 1);
+      return "Slots reloaded.";
+    });
+
+  const selected = occupied.length > 0;
+  const keys = destinationHint(count);
+  const saved = message.startsWith("Saved ");
+  const status = warning
+    ? (issues.export?.split("\n")[0] ?? "Needs attention")
+    : saved
+      ? message.split("\n")[0].split(" to ")[0]
+      : "Details";
+  const activity = (warning || message) && (
+    <button
+      className={`activity ${warning ? "warning" : ""}`}
+      title={`Activity · ${warning || message}`}
+      aria-label={`Activity details · ${status}`}
+      aria-haspopup="dialog"
+      onClick={(event) => {
+        restoreFocus.current = event.currentTarget;
+        setDetails(true);
+      }}
+    >
+      <Icon name={warning ? "warning" : "info"} />
+      <span>{status}</span>
+    </button>
+  );
+
   return (
     <main
-      className={`picker ${native && mac ? "mac-native" : ""}`}
+      className={`picker${panel ? " showing-panel" : ""}`}
       onPointerDownCapture={() => {
         suppressClick.current = false;
       }}
@@ -483,137 +624,19 @@ function Picker() {
         }
       }}
     >
-      <header className="picker-header" data-tauri-drag-region>
-        <h1 className="sr-only">Slotshot</h1>
-        <div className="capture-actions">
-          {pending ? (
-            <>
-              <strong className="destination-title" role="status">
-                Choose a slot
-              </strong>
-              <button
-                disabled={committing}
-                onClick={() => void chooseDestination(null)}
-              >
-                Cancel
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                disabled={!ready || setup}
-                title="Capture a region, then click any destination slot"
-                onClick={() => capture("store")}
-              >
-                <Icon name="capture" /> Store in Slot
-              </button>
-              <button
-                disabled={!ready || setup}
-                onClick={() => capture("save")}
-              >
-                <Icon name="save" /> Save to Device
-              </button>
-            </>
-          )}
-        </div>
-        <button
-          className="icon-button"
-          aria-label="Settings"
-          title="Settings"
-          aria-haspopup="dialog"
-          aria-expanded={settings || setup}
-          disabled={!view || busy}
-          onClick={() => setSettings(!settings)}
-        >
-          <Icon name="settings" />
-        </button>
-      </header>
-      {(settings || setup) && view && (
-        <Sheet
-          label={setup ? "Choose where exports go" : "Settings"}
-          close={setup ? undefined : () => setSettings(false)}
-        >
-          <h2 id="settings-title">
-            {setup ? "Choose where exports go" : "Settings"}
-          </h2>
-          <p>
-            Exports are separate PNG files. Your slots stay private in
-            Slotshot’s local storage.
-          </p>
-          <h3>General</h3>
-          <div className="folder-path">
-            {view.exportDirectory ??
-              view.defaultDirectory ??
-              "Pictures unavailable"}
-          </div>
-          {setup && failure && (
-            <p role="alert" className="warning">
-              {message}
-            </p>
-          )}
-          <div className="settings-actions">
-            {setup && (
-              <button
-                disabled={!ready || !view.defaultDirectory}
-                onClick={() =>
-                  void change(
-                    () =>
-                      invoke<boolean>("configure_exports", {
-                        useDefault: true,
-                      }),
-                    "Export folder set to Pictures.",
-                  )
-                }
-              >
-                Use Pictures
-              </button>
-            )}
-            <button
-              disabled={!ready}
-              onClick={() =>
-                void change(
-                  () =>
-                    invoke<boolean>("configure_exports", { useDefault: false }),
-                  "Export folder updated.",
-                )
-              }
-            >
-              Choose Folder…
-            </button>
-            <label>
-              Slots{" "}
-              <select
-                aria-label="Number of slots"
-                disabled={!ready}
-                value={view.slots.length}
-                onChange={(e) => changeCount(Number(e.target.value))}
-              >
-                {Array.from({ length: 10 }, (_, i) => (
-                  <option key={i + 1}>{i + 1}</option>
-                ))}
-              </select>
-            </label>
-          </div>
-          {!setup && native && <ShortcutSettings mac={mac} />}
-          {!setup && (
-            <div className="dialog-actions settings-done">
-              <button onClick={() => setSettings(false)}>Done</button>
-            </div>
-          )}
-        </Sheet>
-      )}
+      <h1 className="sr-only">Slotshot</h1>
       <div className="slot-viewport" ref={viewport}>
         <div
-          className={`slots ${layout.scroll ? "scrolling" : ""} ${dragging ? "dragging" : ""}`}
+          className={`slots ${layout.scroll ? "scrolling" : ""} ${dragging ? "dragging" : ""} ${pending ? "choosing" : ""}`}
           style={{
-            gridTemplateColumns: `repeat(${layout.columns}, ${layout.width}px)`,
+            gridTemplateColumns: `repeat(${layout.columns * 2}, ${(layout.width - 8) / 2}px)`,
             gridAutoRows: `${layout.height}px`,
           }}
           ref={grid}
           role="group"
           aria-label={
             pending
-              ? "Choose screenshot destination; occupied slots replace immediately"
+              ? "Choose screenshot destination. Occupied slots replace immediately."
               : "Screenshot slots"
           }
           onKeyDown={(event) => {
@@ -654,20 +677,22 @@ function Picker() {
         >
           {view?.slots.map((entry, index) => {
             const id = index + 1;
-            const selected = selection.ids.includes(id);
+            const picked = !pending && !!entry && selection.ids.includes(id);
+            const description = entry
+              ? `${entry.width} × ${entry.height} pixels${failedPreviews.includes(id) ? ", preview unavailable" : ""}`
+              : "Empty";
+            const label = pending
+              ? `${entry ? "Replace" : "Store in"} slot ${id} · ${description} · Press ${id % 10}`
+              : `Slot ${id} · ${description}`;
             return (
               <button
                 key={id}
-                className={`slot ${entry ? "occupied" : "empty"} ${selected ? "selected" : ""}`}
-                title={
-                  pending
-                    ? `Store in slot ${id}${entry ? " · Replace immediately" : ""}`
-                    : entry
-                      ? `Slot ${id} · ${entry.width} × ${entry.height} pixels`
-                      : `Slot ${id} · Empty`
-                }
-                aria-pressed={selected}
-                aria-label={`Slot ${id}, ${entry ? `${entry.width} by ${entry.height} pixels` : "empty"}`}
+                className={`slot ${entry ? "occupied" : "empty"} ${picked ? "selected" : ""}`}
+                style={{ gridColumnStart: layout.starts[index] }}
+                title={label}
+                aria-pressed={pending || !entry ? undefined : picked}
+                aria-label={label}
+                aria-keyshortcuts={pending ? String(id % 10) : undefined}
                 disabled={(busy && !pending) || committing}
                 onContextMenu={(e) => e.preventDefault()}
                 onDragStart={(e) => e.preventDefault()}
@@ -678,6 +703,7 @@ function Picker() {
                     press.current = null;
                 }}
                 onClick={(e) => {
+                  if (mac && e.ctrlKey) return;
                   if (pending) {
                     void chooseDestination(id);
                     return;
@@ -691,121 +717,234 @@ function Picker() {
                 }}
               >
                 <span className="slot-number">{id}</span>
-                {entry ? (
+                {entry && (
                   <Thumbnail
                     key={`${entry.token}:${previewVersion}`}
                     id={id}
                     token={entry.token}
+                    fit={previewFit(entry, layout)}
                     report={reportPreview}
                   />
-                ) : (
-                  <span className="empty-content">
-                    <Icon name="plus" />
+                )}
+                {pending &&
+                  (entry ? (
+                    <span className="replace">
+                      <Icon name="replace" />
+                      Replace
+                    </span>
+                  ) : (
+                    <span className="available">
+                      <Icon name="plus" />
+                    </span>
+                  ))}
+                {picked && (
+                  <span className="check">
+                    <Icon name="check" />
                   </span>
                 )}
               </button>
             );
           })}
         </div>
+        {!view && (
+          <div className="unavailable">
+            {warning
+              ? "Local slots unavailable. Check Activity for details."
+              : "Loading local slots…"}
+          </div>
+        )}
       </div>
-      <footer className="toolbar">
-        <button
-          disabled={!ready || setup || !occupied.length}
-          onClick={() =>
-            void run(async () => {
-              const result = await invoke<ExportResult>("save_slots", {
-                ids: occupied,
-              });
-              const feedback = exportFeedback(result);
-              setFailure(feedback.failure);
-              return feedback.message;
-            })
-          }
-        >
-          <Icon name="save" /> Save
-          {occupied.length > 1 ? ` (${occupied.length})` : ""}
-        </button>
-        <button
-          disabled={!ready || !occupied.length}
-          onClick={() =>
-            setConfirmation({
-              text: `Permanently clear ${occupied.length} selected screenshot${occupied.length === 1 ? "" : "s"} and their thumbnails? Exported files are kept.`,
-              action: () =>
-                void change(
-                  () =>
-                    invoke<void>("clear_slots", {
-                      ids: occupied,
-                      revision: view?.revision,
-                    }),
-                  "Selected screenshots cleared.",
-                ),
-            })
-          }
-        >
-          <Icon name="clear" /> Clear
-        </button>
-        <span className="selection-count">
+      <footer className="toolbar" ref={toolbar} data-tauri-drag-region>
+        {pending ? (
+          <>
+            <strong>Choose a slot</strong>
+            <span className="destination-hint">{keys}</span>
+            <div className="space" data-tauri-drag-region />
+            {issues.capture && activity}
+            <button
+              disabled={committing}
+              aria-keyshortcuts="Escape"
+              onClick={() => void chooseDestination(null)}
+            >
+              Cancel <kbd>Esc</kbd>
+            </button>
+          </>
+        ) : !view && warning ? (
+          <>
+            {activity}
+            <div className="space" data-tauri-drag-region />
+            <button className="primary" disabled={busy} onClick={reload}>
+              Reload
+            </button>
+          </>
+        ) : selected ? (
+          <>
+            <strong>{occupied.length} selected</strong>
+            {!warning && !saved && (
+              <span className="hint">
+                {mac ? "⌘-click" : "Ctrl + click"} to add or remove
+              </span>
+            )}
+            <div className="space" data-tauri-drag-region />
+            {activity}
+            <button
+              className="primary"
+              disabled={!ready || setup}
+              onClick={save}
+            >
+              <Icon name="save" />
+              Save
+            </button>
+            <button disabled={!ready} onClick={clear}>
+              <Icon name="clear" />
+              Clear
+            </button>
+            <span className="divider" />
+            <button disabled={busy} onClick={deselect}>
+              Deselect
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              className="primary"
+              disabled={!ready || setup}
+              title="Capture a region, then choose a slot"
+              onClick={(event) => capture("store", event.currentTarget)}
+            >
+              <Icon name="capture" />
+              Capture to slot
+            </button>
+            <button
+              disabled={!ready || setup}
+              title="Save a new region directly to the export folder"
+              onClick={(event) => capture("save", event.currentTarget)}
+            >
+              <Icon name="save" />
+              Capture to file
+            </button>
+            <div className="space" data-tauri-drag-region />
+            {!hasDropped && !warning && (
+              <span className="hint">
+                <Icon name="hand" />
+                Drag out · Click to select
+              </span>
+            )}
+            {activity}
+            <button
+              className="icon-button"
+              aria-label="Settings"
+              title="Settings"
+              aria-haspopup="dialog"
+              disabled={!ready}
+              onClick={(event) => {
+                restoreFocus.current = event.currentTarget;
+                openSettings();
+              }}
+            >
+              <Icon name="settings" />
+            </button>
+          </>
+        )}
+        <span className="sr-only" role="status" aria-atomic="true">
           {pending
-            ? `Click or press 1–${Math.min(view?.slots.length ?? 1, 9)}${view?.slots.length === 10 ? "; 0 = 10" : ""} · Escape cancels`
-            : occupied.length
-              ? `${occupied.length} selected`
-              : `${view?.slots.length ?? "…"} ${view?.slots.length === 1 ? "slot" : "slots"}`}
+            ? `Choose a slot. ${keys}. Occupied slots replace immediately. Escape cancels.`
+            : busy
+              ? "Working…"
+              : `${selected ? occupied.length + " selected. " : ""}${message}`}
         </span>
         {warning && (
           <span className="sr-only" role="alert">
             {warning}
           </span>
         )}
-        <span className="sr-only" role="status" aria-live="polite">
-          {pending
-            ? "Choose any slot. Occupied slots replace immediately. Escape cancels."
-            : busy
-              ? "Working…"
-              : message}
-        </span>
-        {!pending && (message || warning || busy) && (
-          <button
-            className={`activity ${needsAttention ? "has-error" : ""}`}
-            title={warning || message}
-            onClick={() => setDetails(true)}
-            aria-label="Activity details"
-          >
-            {busy ? "Working…" : needsAttention ? "Needs attention" : "Details"}
-          </button>
-        )}
       </footer>
-      {details && (
+
+      {details ? (
         <Sheet label="Activity" close={() => setDetails(false)}>
-          <h2>Activity</h2>
-          <p className="activity-message">{message}</p>
-          {warning && (
-            <p role="alert" className="warning">
-              {warning}
+          {warning && <p className="warning activity-message">{warning}</p>}
+          {issues.export && (
+            <p>
+              After fixing the problem, select only the failed slots and try
+              Save again.
             </p>
           )}
-          <div className="dialog-actions">
-            {!busy && native && needsAttention && (
-              <button
-                onClick={() =>
-                  void run(async () => {
-                    await refresh();
-                    // Retry even if a repaired preview kept its generation token.
-                    setPreviewVersion((version) => version + 1);
-                    return "Slots reloaded.";
-                  })
-                }
-              >
+          {message && <p className="activity-message">{message}</p>}
+          {warning && native && !pending && (
+            <div className="dialog-actions">
+              {view && !setup && (
+                <button
+                  className="secondary"
+                  disabled={busy}
+                  onClick={openSettings}
+                >
+                  Settings
+                </button>
+              )}
+              <button className="primary" disabled={busy} onClick={reload}>
                 Reload
               </button>
-            )}
-            <button autoFocus onClick={() => setDetails(false)}>
-              Done
+            </div>
+          )}
+        </Sheet>
+      ) : (
+        (settings || setup) &&
+        view && (
+          <Sheet
+            label={setup ? "Choose where exports go" : "Settings"}
+            close={setup ? undefined : () => setSettings(false)}
+          >
+            <Settings
+              directory={view.exportDirectory}
+              pictures={view.defaultDirectory}
+              count={count}
+              ready={ready}
+              mac={mac}
+              error={
+                issues.folder || issues.storage || view.warning || undefined
+              }
+              configure={(useDefault) =>
+                void change(
+                  () => invoke<boolean>("configure_exports", { useDefault }),
+                  useDefault
+                    ? "Export folder set to Pictures."
+                    : "Export folder updated.",
+                  "folder",
+                )
+              }
+              resize={changeCount}
+            />
+          </Sheet>
+        )
+      )}
+      {confirmation && (
+        <Sheet
+          label={confirmation.title}
+          confirm
+          close={() => setConfirmation(null)}
+        >
+          <p>
+            This permanently deletes{" "}
+            {confirmation.screenshots === 1
+              ? "the screenshot and its thumbnail"
+              : "the screenshots and their thumbnails"}
+            . Exported files are kept.
+          </p>
+          <div className="dialog-actions">
+            <button className="secondary" onClick={() => setConfirmation(null)}>
+              Cancel
+            </button>
+            <button
+              className="danger"
+              onClick={() => {
+                setConfirmation(null);
+                confirmation.action();
+              }}
+            >
+              {confirmation.button}
             </button>
           </div>
         </Sheet>
-      )}
-      {confirmation && (
-        <Confirm value={confirmation} close={() => setConfirmation(null)} />
       )}
     </main>
   );
