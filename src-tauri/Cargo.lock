@@ -3490,6 +3490,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "tokio",
+ "windows 0.62.2",
  "xcap",
 ]
 
