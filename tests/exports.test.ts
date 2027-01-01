@@ -33,6 +33,17 @@ test("partial success needs attention and puts the reason before saved paths", (
 test("total failure needs attention and reports every failed slot", () => {
   assert.deepEqual(exportFeedback({ saved: [], failed: [missing, offline] }), {
     failure: true,
-    message: `No PNGs saved.\n${missing}\n${offline}`,
+    message: `Saved 0 of 2 PNGs.\n${missing}\n${offline}`,
+  });
+});
+
+test("failed batches include the attempted count and an empty result never claims success", () => {
+  assert.deepEqual(exportFeedback({ saved: [], failed: [offline] }), {
+    failure: true,
+    message: `Saved 0 of 1 PNG.\n${offline}`,
+  });
+  assert.deepEqual(exportFeedback({ saved: [], failed: [] }), {
+    failure: true,
+    message: "No PNGs saved.",
   });
 });
