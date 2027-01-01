@@ -505,12 +505,10 @@ pub async fn capture_region(
     app: AppHandle,
     window: WebviewWindow,
     destination: Destination,
-) -> Result<Outcome, String> {
+) -> Result<crate::desktop::View, String> {
     slots::main_only(&window)?;
     let operation = app.state::<SlotState>().begin()?;
-    let result = run_capture(&app, destination, operation, Timing::new("button_received")).await;
-    crate::desktop::capture_finished(&app, &result);
-    result
+    Ok(run_capture(&app, destination, operation, Timing::new("button_received")).await)
 }
 pub fn active(app: &AppHandle) -> bool {
     app.state::<CaptureState>().busy.load(Ordering::Acquire)
@@ -529,6 +527,16 @@ pub async fn run_capture(
     app: &AppHandle,
     destination: Destination,
     _operation: slots::Operation,
+    timing: Timing,
+) -> crate::desktop::View {
+    let result = capture_and_restore(app, destination, timing).await;
+    // Publish before releasing the lease. The event and button reply share one sequence.
+    crate::desktop::capture_finished(app, result)
+}
+
+async fn capture_and_restore(
+    app: &AppHandle,
+    destination: Destination,
     timing: Timing,
 ) -> Result<Outcome, String> {
     timing.mark("native_command_started");
@@ -679,7 +687,8 @@ pub fn choose_capture_slot(
     validate_choice(session, capture, slot)?;
     if let Some(slot) = slot {
         slots::with_store(&app, |s| {
-            s.validate_target(Some(slot), s.view().revision).map(|_| ())
+            s.validate_target(Some(slot), s.current_revision()?)
+                .map(|_| ())
         })?;
     }
     session

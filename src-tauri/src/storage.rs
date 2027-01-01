@@ -442,8 +442,7 @@ impl Store {
         Ok((bytes, image))
     }
 
-    fn preview(&self, id: usize) -> Result<(Vec<u8>, RgbaImage)> {
-        let entry = self.selected(&[id])?[0];
+    fn preview(&self, entry: &Entry) -> Result<(Vec<u8>, RgbaImage)> {
         let path = self.path(&entry.token, true);
         match fs::symlink_metadata(&path) {
             Ok(meta) => {
@@ -468,13 +467,18 @@ impl Store {
         Ok((bytes, thumbnail))
     }
 
-    pub fn thumbnail(&self, id: usize) -> Result<Vec<u8>> {
-        self.preview(id).map(|(bytes, _)| bytes)
+    pub fn thumbnail(&self, id: usize, token: &str) -> Result<Vec<u8>> {
+        let entry = self.selected(&[id])?[0];
+        // A replacement may have committed between slot_view and this request.
+        if entry.token != token {
+            return Err("The slot changed. Choose Reload to refresh its preview.".into());
+        }
+        self.preview(entry).map(|(bytes, _)| bytes)
     }
 
     pub fn drag_icon(&self, id: usize) -> Result<Vec<u8>> {
         // Only pass freshly encoded pixels to the native image loader.
-        let (_, image) = self.preview(id)?;
+        let (_, image) = self.preview(self.selected(&[id])?[0])?;
         export::png(&image)
     }
 
@@ -679,7 +683,8 @@ mod tests {
         store.assign(Some(5), 0, &image(5)).unwrap();
         let manifest = store.root.join("manifest.json");
         let mut saved = store.manifest.clone();
-        let thumbnail = store.path(&saved.slots[4].as_ref().unwrap().token, true);
+        let token = &saved.slots[4].as_ref().unwrap().token;
+        let thumbnail = store.path(token, true);
         fs::remove_file(&thumbnail).unwrap();
         fs::remove_file(&manifest).unwrap();
         fs::write(store.path("987", false), b"unreferenced").unwrap();
@@ -692,7 +697,7 @@ mod tests {
             assert!(store.current_revision().is_err());
             assert!(store.reload().is_err());
             assert!(store.reconcile().is_err());
-            assert!(store.thumbnail(5).is_err());
+            assert!(store.thumbnail(5, token).is_err());
             assert!(store.drag_files(&[5]).is_err());
             assert!(store.export_selected(&[5]).is_err());
             assert!(store.clear(&[5], 1).is_err());
@@ -710,7 +715,7 @@ mod tests {
         assert_eq!(store.view().revision, 2);
         assert!(store.clear(&[5], 1).is_err());
         store.reconcile().unwrap();
-        store.thumbnail(5).unwrap();
+        store.thumbnail(5, token).unwrap();
         assert_eq!(files(&store).len(), 2);
         assert!(!store.config.join(".stage-interrupted").exists());
         store.clear(&[5], 2).unwrap();
@@ -911,6 +916,25 @@ mod tests {
     }
 
     #[test]
+    fn stale_thumbnail_requests_cannot_read_or_repair_a_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        store.assign(Some(1), 0, &image(1)).unwrap();
+        let old = store.selected(&[1]).unwrap()[0].token.clone();
+        store.assign(Some(1), 1, &image(2)).unwrap();
+        let current = &store.selected(&[1]).unwrap()[0].token;
+        let path = store.path(current, true);
+        assert!(store.thumbnail(1, &old).is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(store.thumbnail(1, &old).is_err());
+        assert!(!path.exists());
+        let repaired = store.thumbnail(1, current).unwrap();
+        assert_eq!(fs::read(path).unwrap(), repaired);
+        store.clear(&[1], 2).unwrap();
+        assert!(store.thumbnail(1, &old).is_err());
+    }
+
+    #[test]
     fn wide_thumbnails_match_after_repair_and_legacy_previews_stay_usable() {
         let temp = tempfile::tempdir().unwrap();
         let mut store = open(&temp);
@@ -923,13 +947,13 @@ mod tests {
         let decoded = image::load_from_memory(&preview).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (320, 180));
         fs::remove_file(&path).unwrap();
-        assert_eq!(store.thumbnail(1).unwrap(), preview);
+        assert_eq!(store.thumbnail(1, &entry.token).unwrap(), preview);
         assert_eq!(fs::read(&path).unwrap(), preview);
 
         let legacy = export::png(&image::imageops::thumbnail(&image(42), 320, 240)).unwrap();
         fs::write(&path, &legacy).unwrap();
         fs::write(store.path(&entry.token, false), b"unreadable original").unwrap();
-        assert_eq!(store.thumbnail(1).unwrap(), legacy);
+        assert_eq!(store.thumbnail(1, &entry.token).unwrap(), legacy);
         assert_eq!(fs::read(path).unwrap(), legacy);
     }
 
@@ -953,19 +977,20 @@ mod tests {
             vec![0; 512 * 1024],
         ] {
             fs::write(&path, invalid).unwrap();
-            assert!(store.thumbnail(1).unwrap() == preview);
+            assert!(store.thumbnail(1, &entry.token).unwrap() == preview);
             assert!(fs::read(&path).unwrap() == preview);
         }
         assert!(fs::read(&source).unwrap() == original);
         fs::write(&source, damaged_payload(&original)).unwrap();
         fs::write(&path, b"broken").unwrap();
         let before = snapshot(&store.root);
-        let error = store.thumbnail(1).unwrap_err();
+        let error = store.thumbnail(1, &entry.token).unwrap_err();
         assert!(!error.contains(&entry.token));
-        assert!(store.thumbnail(2).is_ok());
+        let other = store.selected(&[2]).unwrap()[0];
+        assert!(store.thumbnail(2, &other.token).is_ok());
         assert!(snapshot(&store.root) == before);
         fs::write(&source, original).unwrap();
-        assert_eq!(store.thumbnail(1).unwrap(), preview);
+        assert_eq!(store.thumbnail(1, &entry.token).unwrap(), preview);
     }
 
     #[test]
@@ -1008,14 +1033,15 @@ mod tests {
         let mut store = open(&temp);
         assert_eq!(store.assign(Some(1), 0, &image(10)).unwrap(), 1);
         let old = store.drag_files(&[1]).unwrap().remove(0);
-        let thumb = image::load_from_memory(&store.thumbnail(1).unwrap()).unwrap();
+        let entry = store.selected(&[1]).unwrap()[0];
+        let thumb = image::load_from_memory(&store.thumbnail(1, &entry.token).unwrap()).unwrap();
         assert_eq!((thumb.width(), thumb.height()), (320, 240));
         assert_eq!(store.assign(Some(1), 1, &image(50)).unwrap(), 1);
         assert!(!old.exists());
         assert_eq!(files(&store).len(), 2);
         let token = store.view().slots[0].as_ref().unwrap().token.clone();
         fs::remove_file(store.path(&token, true)).unwrap();
-        assert!(!store.thumbnail(1).unwrap().is_empty());
+        assert!(!store.thumbnail(1, &token).unwrap().is_empty());
         drop(store);
         let store = open(&temp);
         assert_eq!(store.view().revision, 2);
@@ -1258,10 +1284,11 @@ mod tests {
         store.assign(Some(1), 0, &image(1)).unwrap();
         let path = store.drag_files(&[1]).unwrap().remove(0);
         let outside = temp.path().join("outside.png");
-        let thumb = store.path(&store.selected(&[1]).unwrap()[0].token, true);
+        let token = &store.selected(&[1]).unwrap()[0].token;
+        let thumb = store.path(token, true);
         fs::remove_file(&thumb).unwrap();
         symlink(&outside, &thumb).unwrap();
-        assert!(store.thumbnail(1).is_err());
+        assert!(store.thumbnail(1, token).is_err());
         assert!(thumb.is_symlink());
         fs::write(&outside, b"private").unwrap();
         assert!(store.drag_icon(1).is_err());
