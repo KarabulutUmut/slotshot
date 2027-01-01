@@ -30,6 +30,8 @@ No server, database, application network client, accounts, analytics, or cloud.
   panel together. Rust computes the size without accepting webview coordinates
   or dimensions. Setup, Settings and Activity borrow the window temporarily.
   Only normal picker geometry goes to `picker-window.json` on hide or quit.
+  Its optional display scale disambiguates overlapping physical coordinates
+  on mixed-density Macs. Older files use the first matching work area.
 
 The main window can request capture, slot views/thumbnails, Clear/count changes,
 exports, configuration, and drag. Overlay windows receive only activation events,

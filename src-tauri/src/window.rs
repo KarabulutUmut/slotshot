@@ -84,11 +84,45 @@ struct Geometry {
     y: i32,
     width: f64,
     height: f64,
+    // Absent in older picker-window.json files.
+    scale: Option<f64>,
+}
+
+type WorkArea = (i32, i32, u32, u32);
+
+fn work_area(monitor: &tauri::Monitor) -> WorkArea {
+    let area = monitor.work_area();
+    (
+        area.position.x,
+        area.position.y,
+        area.size.width,
+        area.size.height,
+    )
+}
+
+// AppKit desktop points are converted at each screen's own backing scale.
+// Two adjacent screens can therefore contain the same physical position.
+fn display_index(
+    saved: Geometry,
+    displays: impl Iterator<Item = (WorkArea, f64)>,
+) -> Option<usize> {
+    let mut fallback = None;
+    for (index, ((x, y, width, height), scale)) in displays.enumerate() {
+        let dx = i64::from(saved.x) - i64::from(x);
+        let dy = i64::from(saved.y) - i64::from(y);
+        if (0..i64::from(width)).contains(&dx) && (0..i64::from(height)).contains(&dy) {
+            if saved.scale.is_none() || saved.scale == Some(scale) {
+                return Some(index);
+            }
+            fallback.get_or_insert(index);
+        }
+    }
+    fallback
 }
 
 // Positions are physical desktop coordinates (including negative origins); sizes
 // are logical so moving between Retina and standard displays keeps UI proportions.
-fn bounded(saved: Geometry, area: (i32, i32, u32, u32), scale: f64) -> Option<Geometry> {
+fn bounded(saved: Geometry, area: WorkArea, scale: f64) -> Option<Geometry> {
     if !saved.width.is_finite() || !saved.height.is_finite() || !scale.is_finite() || scale <= 0.0 {
         return None;
     }
@@ -109,6 +143,7 @@ fn bounded(saved: Geometry, area: (i32, i32, u32, u32), scale: f64) -> Option<Ge
             .floor() as i32,
         width,
         height,
+        scale: Some(scale),
     })
 }
 
@@ -159,13 +194,8 @@ fn place(window: &WebviewWindow, saved: Option<Geometry>) {
         return;
     };
     let monitor = saved.and_then(|saved| {
-        monitors.iter().find(|monitor| {
-            let area = monitor.work_area();
-            i64::from(saved.x) >= i64::from(area.position.x)
-                && i64::from(saved.y) >= i64::from(area.position.y)
-                && i64::from(saved.x) < i64::from(area.position.x) + i64::from(area.size.width)
-                && i64::from(saved.y) < i64::from(area.position.y) + i64::from(area.size.height)
-        })
+        let displays = monitors.iter().map(|m| (work_area(m), m.scale_factor()));
+        monitors.get(display_index(saved, displays)?)
     });
     let primary = window.primary_monitor().ok().flatten();
     let Some(monitor) = monitor.or(primary.as_ref()).or(monitors.first()) else {
@@ -180,17 +210,9 @@ fn place(window: &WebviewWindow, saved: Option<Geometry>) {
             + ((f64::from(area.size.height) - height * monitor.scale_factor()) / 2.0) as i32,
         width,
         height,
+        scale: Some(monitor.scale_factor()),
     });
-    if let Some(geometry) = bounded(
-        initial,
-        (
-            area.position.x,
-            area.position.y,
-            area.size.width,
-            area.size.height,
-        ),
-        monitor.scale_factor(),
-    ) {
+    if let Some(geometry) = bounded(initial, work_area(monitor), monitor.scale_factor()) {
         let position = PhysicalPosition::new(geometry.x, geometry.y);
         // AppKit takes points relative to the target display. On Windows move
         // before sizing so WM_DPICHANGED runs at the target scale first.
@@ -229,6 +251,7 @@ pub fn remember(app: &tauri::AppHandle) {
         y: position.y,
         width: size.width,
         height: size.height,
+        scale: Some(scale),
     };
     if let Ok(mut saved) = app.state::<WindowState>().0.lock()
         && saved.panel.is_none()
@@ -267,6 +290,21 @@ pub fn save(app: &tauri::AppHandle) {
 mod tests {
     use super::*;
     #[test]
+    fn overlapping_physical_origins_prefer_the_saved_scale_and_accept_old_geometry() {
+        let mut saved: Geometry =
+            serde_json::from_str(r#"{"x":1700,"y":100,"width":592,"height":146}"#).unwrap();
+        let retina = ((0, 50, 2880, 1750), 2.0);
+        let external = ((1440, 25, 1920, 1055), 1.0);
+        let displays = [retina, external];
+        assert_eq!(display_index(saved, displays.into_iter()), Some(0));
+        saved.scale = Some(1.0);
+        assert_eq!(display_index(saved, displays.into_iter()), Some(1));
+        assert_eq!(display_index(saved, [retina].into_iter()), Some(0));
+        saved.x = -1000;
+        assert_eq!(display_index(saved, displays.into_iter()), None);
+    }
+
+    #[test]
     fn shelf_and_panel_sizes_follow_count_without_overwriting_custom_geometry() {
         assert_eq!(shelf_size(1), (360.0, 146.0));
         assert_eq!(shelf_size(5), (592.0, 146.0));
@@ -279,6 +317,7 @@ mod tests {
                     y: 30,
                     width,
                     height: 146.0,
+                    scale: None,
                 }),
                 ..Default::default()
             };
@@ -331,6 +370,7 @@ mod tests {
             y: -3,
             width: 420.0,
             height: 343.0,
+            scale: None,
         };
         let fitted = bounded(panel, (-400, -200, 400, 200), 1.25).unwrap();
         assert_eq!((fitted.width, fitted.height), (304.0, 120.0));
@@ -348,6 +388,7 @@ mod tests {
                 y: 20,
                 width: 335.0,
                 height: 160.0,
+                scale: None,
             }),
             ..Default::default()
         };
@@ -371,6 +412,7 @@ mod tests {
             y: -8000,
             width: 3000.0,
             height: 2000.0,
+            scale: None,
         };
         let restored = bounded(saved, (0, 50, 1440, 850), 2.0).unwrap();
         assert_eq!(restored.width, 704.0);
@@ -385,6 +427,7 @@ mod tests {
             y: 100,
             width: 840.0,
             height: 380.0,
+            scale: None,
         };
         let restored = bounded(saved, (-1920, 0, 1920, 1080), 1.0).unwrap();
         assert_eq!(restored.x, saved.x);
@@ -399,6 +442,7 @@ mod tests {
             y: 0,
             width: 1.0,
             height: 1.0,
+            scale: None,
         };
         let restored = bounded(saved, (0, 0, 1920, 1080), 1.0).unwrap();
         assert_eq!((restored.width, restored.height), (320.0, 128.0));
