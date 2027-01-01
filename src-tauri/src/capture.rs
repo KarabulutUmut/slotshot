@@ -14,6 +14,10 @@ use std::{
     },
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+#[cfg(any(windows, test))]
+mod windows_capture;
+
 pub(crate) const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Deserialize)]
@@ -173,7 +177,7 @@ fn acquire(
     if Display::read(&monitor)? != *display {
         return Err("Display geometry changed during selection. Retry capture.".into());
     }
-    // XCap takes desktop points on macOS and physical monitor pixels on Windows.
+    // Selection uses desktop points on macOS and physical monitor pixels on Windows.
     let region = selection.pixels(display.width, display.height)?;
     let scale = if cfg!(target_os = "macos") {
         display.scale
@@ -184,6 +188,9 @@ fn acquire(
     if pixels > MAX_PIXELS as f64 {
         return Err("Selected region exceeds the 64 megapixel memory limit.".into());
     }
+    #[cfg(windows)]
+    let image = windows_capture::capture(display, region)?;
+    #[cfg(not(windows))]
     let image = monitor.capture_region(region.x, region.y, region.width, region.height)
         .map_err(|e| format!("Screen capture backend failed after the permission check passed: {e}. Retry capture."))?;
     timing.mark("screen_acquisition_completed");
@@ -505,12 +512,10 @@ pub async fn capture_region(
     app: AppHandle,
     window: WebviewWindow,
     destination: Destination,
-) -> Result<Outcome, String> {
+) -> Result<crate::desktop::View, String> {
     slots::main_only(&window)?;
     let operation = app.state::<SlotState>().begin()?;
-    let result = run_capture(&app, destination, operation, Timing::new("button_received")).await;
-    crate::desktop::capture_finished(&app, &result);
-    result
+    Ok(run_capture(&app, destination, operation, Timing::new("button_received")).await)
 }
 pub fn active(app: &AppHandle) -> bool {
     app.state::<CaptureState>().busy.load(Ordering::Acquire)
@@ -529,6 +534,16 @@ pub async fn run_capture(
     app: &AppHandle,
     destination: Destination,
     _operation: slots::Operation,
+    timing: Timing,
+) -> crate::desktop::View {
+    let result = capture_and_restore(app, destination, timing).await;
+    // Publish before releasing the lease. The event and button reply share one sequence.
+    crate::desktop::capture_finished(app, result)
+}
+
+async fn capture_and_restore(
+    app: &AppHandle,
+    destination: Destination,
     timing: Timing,
 ) -> Result<Outcome, String> {
     timing.mark("native_command_started");
@@ -679,7 +694,8 @@ pub fn choose_capture_slot(
     validate_choice(session, capture, slot)?;
     if let Some(slot) = slot {
         slots::with_store(&app, |s| {
-            s.validate_target(Some(slot), s.view().revision).map(|_| ())
+            s.validate_target(Some(slot), s.current_revision()?)
+                .map(|_| ())
         })?;
     }
     session

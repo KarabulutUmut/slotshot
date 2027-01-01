@@ -12,11 +12,14 @@ import {
 import {
   captureRegion,
   chooseCaptureSlot,
+  desktopUpdate,
+  type DesktopView,
   type Destination,
   type Outcome,
 } from "./capture";
 import RegionOverlay from "./RegionOverlay";
 import { exportFeedback, type ExportResult } from "./exports";
+import { loadThumbnail } from "./thumbnail";
 import { selectSlot, destinationSlot, type SelectionState } from "./selection";
 import { fitSlots, nextSlotIndex } from "./layout";
 import "./App.css";
@@ -29,14 +32,6 @@ type SlotView = {
   defaultDirectory: string | null;
   warning: string | null;
 };
-type DesktopView = {
-  sequence: number;
-  busy: boolean;
-  outcome: Outcome | null;
-  message: string | null;
-  error: boolean;
-  settings: boolean;
-};
 type Confirmation = { text: string; action: () => void };
 const preview: SlotView = {
   slots: Array.from({ length: 5 }, () => null),
@@ -45,6 +40,11 @@ const preview: SlotView = {
   defaultDirectory: "Pictures",
   warning: null,
 };
+
+function withRefreshError(message: string | null, error: unknown) {
+  const reason = String(error);
+  return message && message !== reason ? `${message}\n${reason}` : reason;
+}
 
 export default function App() {
   if (new URLSearchParams(window.location.search).has("region")) {
@@ -136,6 +136,32 @@ function Sheet({
   );
 }
 
+function Thumbnail({
+  id,
+  token,
+  report,
+}: {
+  id: number;
+  token: string;
+  report: (id: number, failed: boolean) => void;
+}) {
+  const [url, setUrl] = useState<string>();
+  useEffect(
+    () =>
+      loadThumbnail(
+        invoke<ArrayBuffer>("slot_thumbnail", { id, token }),
+        setUrl,
+        (failed) => report(id, failed),
+      ),
+    [id, token, report],
+  );
+  return url ? (
+    <img src={url} alt="" draggable={false} />
+  ) : (
+    <span className="thumbnail-loading">Preview unavailable</span>
+  );
+}
+
 function Picker() {
   const native = isTauri();
   const [view, setView] = useState<SlotView | null>(native ? null : preview);
@@ -143,8 +169,11 @@ function Picker() {
     ids: [],
     anchor: null,
   });
-  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
-  const [previewWarning, setPreviewWarning] = useState("");
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const [failedPreviews, setFailedPreviews] = useState<number[]>([]);
+  const previewWarning = failedPreviews.length
+    ? `Preview unavailable for slot${failedPreviews.length === 1 ? "" : "s"} ${failedPreviews.join(", ")}. Check the original PNG and folder access, then choose Reload.`
+    : "";
   const [localBusy, setBusy] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [pending, setPending] = useState<Extract<
@@ -186,8 +215,6 @@ function Picker() {
     } catch (error) {
       if (sequence !== loadSequence.current) return;
       setView(null);
-      setThumbnails({});
-      setPreviewWarning("");
       setSelection({ ids: [], anchor: null });
       throw error;
     }
@@ -222,56 +249,18 @@ function Picker() {
     };
   }, [native, refresh]);
 
-  useEffect(() => {
-    if (!native || !view) return;
-    let disposed = false;
-    const urls: string[] = [];
-    const entries = view.slots;
-    void Promise.allSettled(
-      entries.map(async (entry, index) => {
-        if (!entry) return null;
-        const bytes = await invoke<ArrayBuffer>("slot_thumbnail", {
-          id: index + 1,
-        });
-        if (disposed) return null;
-        const url = URL.createObjectURL(
-          new Blob([bytes], { type: "image/png" }),
-        );
-        urls.push(url);
-        return [entry.token, url] as const;
-      }),
-    ).then((results) => {
-      if (disposed) return;
-      setThumbnails(
-        Object.fromEntries(
-          results.flatMap((r) =>
-            r.status === "fulfilled" && r.value ? [r.value] : [],
-          ),
-        ),
-      );
-      // Keep preview failures separate from the last action's per-file results.
-      const failed = results.flatMap((r, i) =>
-        r.status === "rejected" ? [i + 1] : [],
-      );
-      setPreviewWarning(
-        failed.length
-          ? `Preview unavailable for slot${failed.length === 1 ? "" : "s"} ${failed.join(", ")}. Check the original PNG and folder access, then choose Reload.`
-          : "",
-      );
-    });
-    return () => {
-      disposed = true;
-      urls.forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [native, view]);
+  const reportPreview = useCallback((id: number, failed: boolean) => {
+    setFailedPreviews((ids) =>
+      failed ? [...ids, id].sort((a, b) => a - b) : ids.filter((i) => i !== id),
+    );
+  }, []);
 
-  useEffect(() => {
-    if (!native) return;
-    let disposed = false;
-    const apply = (next: DesktopView) => {
-      if (disposed || next.sequence <= desktopSequence.current) return;
+  const applyDesktop = useCallback(
+    (snapshot: DesktopView) => {
+      const next = desktopUpdate(desktopSequence.current, snapshot);
+      if (!next) return;
       desktopSequence.current = next.sequence;
-      setNativeBusy(next.busy);
+      setNativeBusy(next.busy || next.refresh);
       if (next.busy) {
         setSettings(false);
         setConfirmation(null);
@@ -282,37 +271,30 @@ function Picker() {
         setMessage(next.message);
         setFailure(next.error);
       }
-      if (next.error) {
-        setDetails(true);
-        // Filesystem errors can follow a committed metadata write. Refresh once
-        // so recovery never leaves the picker showing an obsolete assignment.
-        void refresh().catch((e: unknown) =>
-          setMessage(`${next.message ?? ""} ${String(e)}`),
-        );
-      }
-      const outcome = next.outcome;
-      setPending(outcome?.status === "choosing" ? outcome : null);
+      if (next.error) setDetails(true);
+      setPending(next.pending);
       choosing.current = false;
       setCommitting(false);
-      if (outcome?.status === "stored") {
-        setSelection({ ids: [outcome.slot], anchor: outcome.slot });
-        setMessage(
-          `Stored ${outcome.width} × ${outcome.height} PNG in slot ${outcome.slot}.`,
-        );
-        setFailure(false);
-        void refresh().catch((e: unknown) => {
-          setFailure(true);
-          setMessage(String(e));
-        });
-      } else if (outcome?.status === "saved") {
-        setMessage(
-          `Saved ${outcome.width} × ${outcome.height} PNG to ${outcome.path}`,
-        );
-        setFailure(false);
-      } else if (outcome?.status === "cancelled") {
-        setMessage("Capture cancelled.");
-        setFailure(false);
+      if (next.selection) setSelection(next.selection);
+      if (next.refresh) {
+        void refresh()
+          .catch((e: unknown) => {
+            setFailure(true);
+            setMessage(withRefreshError(next.message, e));
+          })
+          .finally(() => {
+            if (next.sequence === desktopSequence.current) setNativeBusy(false);
+          });
       }
+    },
+    [refresh],
+  );
+
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    const apply = (next: DesktopView) => {
+      if (!disposed) applyDesktop(next);
     };
     // Subscribe before reading the snapshot: native actions cannot be lost during bootstrap.
     const unlisten = listen<DesktopView>("desktop-state", ({ payload }) =>
@@ -331,34 +313,44 @@ function Picker() {
       disposed = true;
       void unlisten.then((fn) => fn());
     };
-  }, [native, refresh]);
+  }, [native, applyDesktop]);
 
-  const run = async (action?: () => Promise<string>) => {
+  const run = async (action: () => Promise<string | void>) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setFailure(false);
-    let result: string | undefined;
     try {
-      result = await action?.();
+      const result = await action();
+      if (result !== undefined) setMessage(result);
     } catch (e) {
       setFailure(true);
-      result = String(e);
+      setMessage(String(e));
     } finally {
-      try {
-        await refresh();
-      } catch (e) {
-        setFailure(true);
-        // A later reload error must not hide files that were already saved.
-        const error = String(e);
-        result = result && result !== error ? `${result}\n${error}` : error;
-      }
-      setMessage(result ?? "Slots reloaded.");
       inFlight.current = false;
       setBusy(false);
       setDragging(false);
     }
   };
+
+  const change = (action: () => Promise<void | boolean>, success: string) =>
+    run(async () => {
+      let message = success;
+      try {
+        if ((await action()) === false) return "Folder selection cancelled.";
+      } catch (e) {
+        // A failed sync or cleanup can follow a successful metadata write.
+        setFailure(true);
+        message = String(e);
+      }
+      try {
+        await refresh();
+      } catch (e) {
+        setFailure(true);
+        return withRefreshError(message, e);
+      }
+      return message;
+    });
 
   const occupied = selection.ids.filter((id) => view?.slots[id - 1]);
   const ready = native && !!view && !busy;
@@ -383,11 +375,13 @@ function Picker() {
   const chooseDestination = useCallback(
     async (slot: number | null) => {
       if (!pending || choosing.current) return;
+      const sequence = desktopSequence.current;
       choosing.current = true;
       setCommitting(true);
       try {
         await chooseCaptureSlot(pending.capture, slot);
       } catch (error) {
+        if (sequence !== desktopSequence.current) return;
         choosing.current = false;
         setCommitting(false);
         setMessage(String(error));
@@ -415,31 +409,22 @@ function Picker() {
 
   const capture = (destination: Destination) => {
     if (!view) return;
-    void run(async () => {
-      const result = await captureRegion(destination);
-      if (result.status === "cancelled") return "Capture cancelled.";
-      if (result.status === "stored") {
-        setSelection({ ids: [result.slot], anchor: result.slot });
-        return `Stored ${result.width} × ${result.height} PNG in slot ${result.slot}.`;
-      }
-      if (result.status === "saved")
-        return `Saved ${result.width} × ${result.height} PNG to ${result.path}`;
-      return "Choose a destination slot.";
-    });
+    void run(() => captureRegion(destination).then(applyDesktop));
   };
 
   const changeCount = (count: number) => {
     if (!view || count === view.slots.length) return;
     const affected = view.slots.slice(count).filter(Boolean).length;
     const action = () =>
-      void run(async () => {
-        await invoke("resize_slots", {
-          count,
-          revision: view.revision,
-          confirmed: affected > 0,
-        });
-        return `Now showing ${count} slots.`;
-      });
+      void change(
+        () =>
+          invoke<void>("resize_slots", {
+            count,
+            revision: view.revision,
+            confirmed: affected > 0,
+          }),
+        `Now showing ${count} slots.`,
+      );
     if (affected)
       setConfirmation({
         text: `Reduce to ${count} slots? Permanently delete ${affected} screenshot${affected === 1 ? "" : "s"} and their thumbnails above slot ${count}. Exported files are kept.`,
@@ -561,10 +546,13 @@ function Picker() {
               <button
                 disabled={!ready || !view.defaultDirectory}
                 onClick={() =>
-                  void run(async () => {
-                    await invoke("configure_exports", { useDefault: true });
-                    return "Export folder set to Pictures.";
-                  })
+                  void change(
+                    () =>
+                      invoke<boolean>("configure_exports", {
+                        useDefault: true,
+                      }),
+                    "Export folder set to Pictures.",
+                  )
                 }
               >
                 Use Pictures
@@ -573,12 +561,10 @@ function Picker() {
             <button
               disabled={!ready}
               onClick={() =>
-                void run(async () =>
-                  (await invoke<boolean>("configure_exports", {
-                    useDefault: false,
-                  }))
-                    ? "Export folder updated."
-                    : "Folder selection cancelled.",
+                void change(
+                  () =>
+                    invoke<boolean>("configure_exports", { useDefault: false }),
+                  "Export folder updated.",
                 )
               }
             >
@@ -714,19 +700,12 @@ function Picker() {
               >
                 <span className="slot-number">{id}</span>
                 {entry ? (
-                  <>
-                    {thumbnails[entry.token] ? (
-                      <img
-                        src={thumbnails[entry.token]}
-                        alt=""
-                        draggable={false}
-                      />
-                    ) : (
-                      <span className="thumbnail-loading">
-                        Preview unavailable
-                      </span>
-                    )}
-                  </>
+                  <Thumbnail
+                    key={`${entry.token}:${previewVersion}`}
+                    id={id}
+                    token={entry.token}
+                    report={reportPreview}
+                  />
                 ) : (
                   <span className="empty-content">
                     <Icon name="plus" />
@@ -760,13 +739,14 @@ function Picker() {
             setConfirmation({
               text: `Permanently clear ${occupied.length} selected screenshot${occupied.length === 1 ? "" : "s"} and their thumbnails? Exported files are kept.`,
               action: () =>
-                void run(async () => {
-                  await invoke("clear_slots", {
-                    ids: occupied,
-                    revision: view?.revision,
-                  });
-                  return "Selected screenshots cleared.";
-                }),
+                void change(
+                  () =>
+                    invoke<void>("clear_slots", {
+                      ids: occupied,
+                      revision: view?.revision,
+                    }),
+                  "Selected screenshots cleared.",
+                ),
             })
           }
         >
@@ -813,7 +793,18 @@ function Picker() {
           )}
           <div className="dialog-actions">
             {!busy && native && needsAttention && (
-              <button onClick={() => void run()}>Reload</button>
+              <button
+                onClick={() =>
+                  void run(async () => {
+                    await refresh();
+                    // Retry even if a repaired preview kept its generation token.
+                    setPreviewVersion((version) => version + 1);
+                    return "Slots reloaded.";
+                  })
+                }
+              >
+                Reload
+              </button>
             )}
             <button autoFocus onClick={() => setDetails(false)}>
               Done

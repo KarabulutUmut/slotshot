@@ -30,7 +30,7 @@ fn publish(
     message: Option<String>,
     error: bool,
     settings: bool,
-) {
+) -> View {
     let state = app.state::<DesktopState>();
     let mut view = state.0.lock().unwrap();
     view.sequence += 1;
@@ -39,7 +39,8 @@ fn publish(
     view.message = message;
     view.error = error;
     view.settings = settings;
-    let _ = app.emit_to("main", "desktop-state", view.clone());
+    let _ = app.emit_to("main", "desktop-state", &*view);
+    view.clone()
 }
 #[tauri::command]
 pub fn desktop_view(app: AppHandle, window: WebviewWindow) -> Result<View, String> {
@@ -65,10 +66,10 @@ pub fn choosing(app: &AppHandle, capture: u64, width: u32, height: u32) {
         false,
     );
 }
-pub fn capture_finished(app: &AppHandle, result: &Result<Outcome, String>) {
+pub fn capture_finished(app: &AppHandle, result: Result<Outcome, String>) -> View {
     match result {
-        Ok(outcome) => publish(app, false, Some(outcome.clone()), None, false, false),
-        Err(error) => publish(app, false, None, Some(error.clone()), true, false),
+        Ok(outcome) => publish(app, false, Some(outcome), None, false, false),
+        Err(error) => publish(app, false, None, Some(error), true, false),
     }
 }
 pub fn show(app: &AppHandle) {
@@ -153,7 +154,6 @@ pub fn dispatch_timed(app: &AppHandle, action: &str, timing: crate::timing::Timi
                 match preparation {
                     Ok(true) => {}
                     Ok(false) => {
-                        drop(operation);
                         show(&app);
                         publish(
                             &app,
@@ -166,14 +166,12 @@ pub fn dispatch_timed(app: &AppHandle, action: &str, timing: crate::timing::Timi
                         return;
                     }
                     Err(error) => {
-                        drop(operation);
                         show(&app);
                         publish(&app, false, None, Some(error), true, false);
                         return;
                     }
                 };
-                let result = capture::run_capture(&app, destination, operation, timing).await;
-                capture_finished(&app, &result);
+                capture::run_capture(&app, destination, operation, timing).await;
             });
         }
         WindowAction::Hide => {
