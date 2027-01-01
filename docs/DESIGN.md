@@ -1,79 +1,98 @@
-# Picker design — Template 1
+# Shelf design
 
-The [Slotshot Mac Utility Showcase](design/Slotshot%20Mac%20Utility%20Showcase.png)
-is the approved visual reference, preserved unchanged. The application implements
-the picker itself, not the surrounding marketing poster.
+Stage 4 replaces the earlier Template 1 layout. The [product rules](PRODUCT.md)
+still govern capture, storage, exports and native file transfer. The
+[previous showcase](design/Slotshot%20Mac%20Utility%20Showcase.png) remains
+in the repository for historical context.
 
-Keep the compact dark translucent floating surface, rounded thumbnails, restrained
-borders/spacing, numbered slots, blue selection, and fully resizable native window.
-The grid adapts to 1–10 slots and wraps in narrow windows. The user approved
-**A — Liquid Glass Regular** in Task 003B.4 as the final macOS material. macOS 26+
-uses native Regular glass with tint RGBA(20,24,32,28), a 12-point radius, and the
-approved light charcoal shell gradient (13–19% alpha). Earlier macOS versions
-request native HUD vibrancy. Windows retains its existing Acrylic and charcoal/navy
-CSS appearance. No image saturation, content, opacity, layout, or spacing changes
-accompany the material decision. Native materials respect Reduce Transparency;
-the CSS media query also supplies an opaque surface where supported. OS window
-chrome, transparency settings, and material support differ.
+## Size and appearance
 
-The initial content size is 660 × 252 logical pixels, with native limits of
-400 × 200 through 1280 × 720. macOS overlays its native traffic lights on the
-header and hides the title; Windows retains its native title bar. The header’s
-unused area drags the window (the only additional frontend permission).
-Normal close/quit remembers logical content size and physical desktop position in
-`picker-window.json` beside settings. Startup clamps them to the current monitor
-work area, falling back to the primary monitor if the previous display is absent.
-Maximized/minimized/fullscreen geometry is not saved. Abnormal termination can
-lose the latest resize. No resize handler changes native dimensions during use.
+The five-slot Shelf uses **592 × 146 logical pixels of content** plus native
+chrome. A 10 px top and side inset surrounds five 108 × 90 previews with 8 px
+gaps. Leave 9 px before the 29 px action row and 8 px below it. The surface
+has a 22 px corner radius and each preview has a 14 px radius.
 
-A ResizeObserver measures the thumbnail viewport, excluding the header and fixed
-footer. A small fit function chooses columns and the largest consistent 0.88:1
-width/height frames that fit both dimensions, capped at 220 pixels wide. Ten slots
-can form one wide row or multiple rows; a narrow/tall picker uses more rows.
-At the smallest sizes, only the grid scrolls, with the toolbar still visible.
-One or few slots remain centered rather than stretching into wide rectangles;
-deliberately large windows can therefore retain some space around those frames.
+| Slots | Default content size | Rows |
+| ----- | -------------------- | ---- |
+| 1–3   | 360 × 146            | 1    |
+| 4     | 476 × 146            | 1    |
+| 5     | 592 × 146            | 1    |
+| 6     | 360 × 244            | 2    |
+| 7–8   | 476 × 244            | 2    |
+| 9–10  | 592 × 244            | 2    |
 
-Written [product rules](PRODUCT.md) supersede obsolete reference interactions:
+Follow the system theme. Dark uses smoke blue with a pale blue primary
+action. Light uses a cool near-white surface with a deep blue primary action.
+Use the system font, small line icons and subtle borders. Native glass or HUD
+vibrancy on macOS and Acrylic on Windows depend on OS support. CSS supplies
+contrast and an opaque fallback. Changes to color, shadow and switch position
+take 120 ms when motion is allowed. Input, focus and capture never wait for them.
 
-- Header: Store in Slot, Save to Device, and Settings. First-run settings offers
-  Pictures or another export folder. Settings also chooses 1–10 slots.
-- Bottom toolbar: **Save** and **Clear** only. Native file drag-out is primary;
-  no Copy/Paste controls or paste shortcuts.
-- Click selects; Shift selects a contiguous range; Cmd (macOS) / Ctrl (Windows)
-  toggles individuals. Dragging a selected occupied thumbnail preserves the group
-  and offers selected occupied PNGs together, with source-preserving copy semantics.
-- Empty numbered slots use a dashed frame and centered plus, without a text label.
-  Capture with Store in Slot, then choose one to populate it. No thumbnail context menus or
-  reordering. Preview images crop with object-fit: cover; storage, exports, and
-  drag retain original resolution/aspect ratio. Small top-left badges label slots;
-  original dimensions are available in the hover tooltip and accessible label.
-- Visible focus, descriptive button labels, Tab, arrows/Home/End, and Space/Enter
-  support keyboard use. **Choose a slot** replaces header capture actions with a
-  clear mode label and Cancel in the same picker. Clicking any slot commits once,
-  including occupied slots, without confirmation. Keys 1–9 and 0 for slot 10 choose
-  directly; arrows move focus and Enter/Space commits. Escape cancels. Normal
-  multi-selection and drag-out are disabled during destination selection; Save,
-  Clear, and Settings stay disabled. Existing Clear/count-reduction confirmations
-  remain. Counts, session IDs, and revisions are validated in Rust.
-- Settings is a modal sheet, so changing preferences never displaces the grid.
-  Capture controls stay quiet in the header; Save/Clear sit immediately under the
-  grid. A compact selection count replaces permanent gesture instructions.
-- Activity details report capture, export, drag, and filesystem results without
-  reserving a permanent status panel. Errors/cleanup warnings leave a visible
-  Needs attention control. Its Activity sheet offers Reload only for recovery;
-  Reload retries metadata loading and obsolete-file cleanup.
+Native controls handle movement, resizing and close. Close hides the picker.
+Quit exits Slotshot. The native close button is the only close affordance.
+The macOS traffic lights sit above the previews. Empty space in the toolbar
+and panel heading also supports window dragging.
 
-Native fidelity and cross-platform behavior require runtime validation; neither
-the reference image nor a successful build establishes receiving-app compatibility.
-Task 004 adds General and Shortcuts sections inside the existing scrollable Settings
-sheet. Shortcut rows show native modifier labels, click-to-record state, individual
-Off controls, errors, and Reset shortcuts. Escape cancels recording before closing
-the sheet. The picker dimensions, grid, materials, toolbar, native resizing, and
-selection rules are unchanged. Closing hides the same picker; opening restores its
-selection and geometry. Native menus remain minimal: Open Slotshot, Store in Slot,
-Save to Device, Settings, Quit Slotshot. The macOS crop-corner template icon follows
-system appearance; Windows uses the existing color application icon.
+The normal resize range is 320 × 128 through 1280 × 720, limited by the work
+area. Restore adjusts for scale and missing displays. Only the exact former
+factory size of 660 × 252 migrates to the new default. Changing the count
+adjusts a default-sized Shelf and preserves custom sizes. Normal close, hide
+and quit remember position and size. Temporary panels, minimized, maximized
+and fullscreen states do not replace the saved picker geometry.
+
+A ResizeObserver measures the available space. Balance and center rows without
+changing slot order. Fewer slots can use wider frames. At small sizes, keep the
+toolbar visible, hide optional hints first and allow vertical scrolling in
+the grid. Use a proportional crop to fill ordinary frames. Show the entire
+image if filling would hide over half of it. Hover and accessible labels give
+original dimensions. Previews never change the exported or dragged pixels.
+
+## One toolbar
+
+- **Browse.** Keep both capture actions visible alongside Settings. Show
+  numbered badges on images and quiet centered numbers in empty slots.
+  When space allows, show “Drag out · Click to select” until the first
+  successful native drop of the session. A click, cancellation or rejection
+  keeps the hint available.
+- **Choose a slot.** After region selection for Capture to slot, focus the
+  first destination and leave previews in place. Empty slots show a plus
+  and occupied slots show **Replace**. Click, use the displayed number keys
+  (0 selects slot 10), or move with arrows and press Enter/Space. Replacement
+  is immediate. Cancel or Escape discards the pending capture. Keep ordinary
+  selection, dragging and unrelated actions out of this mode.
+- **Selection.** Show an outline and checkmark, the occupied selection count,
+  **Save**, **Clear** and **Deselect**. Click selects one. Shift extends a range.
+  Cmd-click on macOS or Ctrl-click on Windows toggles individuals. Escape
+  deselects. Confirm Clear before deleting any internal files.
+- **Drag.** Start directly on an occupied image. A selected image carries the
+  whole occupied group. An unselected image carries just that PNG. Preserve
+  source files, ignore the following pointer click and keep results in Activity.
+  Receiving apps determine which files they accept.
+- **Feedback.** Use a compact Activity control for results and warnings.
+  Keep unresolved errors accessible through unrelated actions. Report saved
+  and attempted counts on partial or failed exports. A failed preview leaves
+  healthy slots usable. Offer Reload for recovery.
+
+## Settings and keyboard access
+
+First use offers Pictures or a native folder chooser. Settings requests
+420 × 343 logical pixels and scrolls when necessary. The folder name expands
+to show the full path. The stepper changes the count from 1 to 10 and asks
+before removing an occupied slot. Exports remain separate PNGs.
+
+Each shortcut has a keycap and an enabled switch. Show recording guidance only
+while listening. Reset restores all three defaults. Keep registration errors
+readable. Done returns to the picker. Tab moves between controls. Arrow keys
+and Home/End reach slots, including those outside the visible rows. Use visible
+focus and let Escape handle the innermost interaction first. Dialogs and
+shortcut editing exclude numeric destination commands.
+
+See [native acceptance after Stage 4](../README.md#native-acceptance-after-stage-4)
+for checks that require a real desktop.
+
+## Earlier validation of Template 1
+
+The following observations apply to earlier builds.
 
 Task 003B.2 native validation used only `~/Applications/Slotshot.app`, rebuilt via
 `npm run app:test:mac` with Apple Development signing and strict bundle verification.

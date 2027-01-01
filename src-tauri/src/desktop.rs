@@ -43,8 +43,15 @@ fn publish(
     view.clone()
 }
 #[tauri::command]
-pub fn desktop_view(app: AppHandle, window: WebviewWindow) -> Result<View, String> {
+pub fn desktop_view(
+    app: AppHandle,
+    window: WebviewWindow,
+    layout: Option<crate::window::Layout>,
+) -> Result<View, String> {
     slots::main_only(&window)?;
+    if let Some(layout) = layout {
+        crate::window::present(&window, layout)?;
+    }
     Ok(app
         .state::<DesktopState>()
         .0
@@ -203,8 +210,14 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         None => title.to_string(),
     };
     let open = MenuItem::with_id(app, "open", label("Open Slotshot", 2), true, None::<&str>)?;
-    let store = MenuItem::with_id(app, "store", label("Store in Slot", 0), true, None::<&str>)?;
-    let save = MenuItem::with_id(app, "save", label("Save to Device", 1), true, None::<&str>)?;
+    let store = MenuItem::with_id(
+        app,
+        "store",
+        label("Capture to slot", 0),
+        true,
+        None::<&str>,
+    )?;
+    let save = MenuItem::with_id(app, "save", label("Capture to file", 1), true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Slotshot", true, None::<&str>)?;
     Menu::with_items(app, &[&open, &store, &save, &settings, &quit])

@@ -41,4 +41,13 @@ body:has(.region-overlay) {
   position: absolute;
   top: 18px;
   right: 18px;
+  background: #161b24;
+  border: 1px solid #ffffff50;
+  color: white;
+}
+.region-cancel:hover {
+  background: #303c50;
+}
+.region-cancel:focus-visible {
+  outline-color: white;
 }

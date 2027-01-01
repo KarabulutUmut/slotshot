@@ -206,15 +206,15 @@ fn prepare_drag(
 
 fn finish_drag(
     lease: &Mutex<Option<Operation>>,
-    sender: &tauri::async_runtime::Sender<Result<String, String>>,
+    sender: &tauri::async_runtime::Sender<Result<bool, String>>,
     result: drag::Result<drag::DragResult>,
 ) {
     if let Ok(mut guard) = lease.lock() {
         guard.take();
     }
-    let message = match result {
-        Ok(drag::DragResult::Dropped) => Ok("Files offered to destination.".into()),
-        Ok(drag::DragResult::Cancel) => Ok("Drag cancelled or rejected.".into()),
+    let dropped = match result {
+        Ok(drag::DragResult::Dropped) => Ok(true),
+        Ok(drag::DragResult::Cancel) => Ok(false),
         // drag 2.2 includes the managed source path in this error's display text.
         #[cfg(windows)]
         Err(drag::Error::InvalidShellPath(_)) => {
@@ -222,7 +222,7 @@ fn finish_drag(
         }
         Err(error) => Err(format!("Could not start native file drag: {error}")),
     };
-    let _ = sender.try_send(message);
+    let _ = sender.try_send(dropped);
 }
 
 #[tauri::command]
@@ -230,7 +230,7 @@ pub async fn drag_slots(
     app: AppHandle,
     window: WebviewWindow,
     ids: Vec<usize>,
-) -> Result<String, String> {
+) -> Result<bool, String> {
     main_only(&window)?;
     let operation = app.state::<SlotState>().begin()?;
     let app_for_files = app.clone();
@@ -321,10 +321,13 @@ mod tests {
             let lease = Mutex::new(Some(state.begin().unwrap()));
             let (sender, mut receiver) = tauri::async_runtime::channel(1);
             assert!(state.begin().is_err());
-            let failed = result.is_err();
+            let dropped = result
+                .as_ref()
+                .ok()
+                .map(|r| matches!(r, drag::DragResult::Dropped));
             finish_drag(&lease, &sender, result);
             let delivered = receiver.try_recv().unwrap();
-            assert_eq!(delivered.is_err(), failed);
+            assert_eq!(delivered.ok(), dropped);
             assert!(lease.lock().unwrap().is_none());
             assert!(state.begin().is_ok());
         }

@@ -6,9 +6,13 @@ No server, database, application network client, accounts, analytics, or cloud.
 
 ## Code and command boundaries
 
-- `src/App.tsx`: primary picker, setup/settings, confirmations, and action results.
-  `selection.ts` holds tested click/range/toggle rules. React retains metadata and
-  bounded thumbnail Blob URLs, never every full-resolution PNG. URLs are revoked.
+- `src/App.tsx` coordinates the Shelf, confirmations and capture completion.
+  `Settings.tsx` and `ShortcutSettings.tsx` handle setup and preferences.
+  `selection.ts` separates clicks from drags and maps destination keys.
+  `layout.ts` fits balanced rows and maps keyboard navigation to those rows.
+  The same mounted previews keep their bounded Blob URLs through layout, theme,
+  panel and selection changes. Replacement, Clear and explicit Reload release
+  the affected URLs. React never holds the set of full-resolution PNGs.
 - `capture.rs` / `RegionOverlay.tsx`: live transparent selection, reused hidden
   overlay webviews, selected-region acquisition and an in-memory pending destination.
   `region.rs` validates normalized coordinates and native coordinate conversion.
@@ -18,10 +22,16 @@ No server, database, application network client, accounts, analytics, or cloud.
 - `slots.rs`: window-restricted commands, blocking filesystem workers, native
   directory dialog, native drag, and shared operation guard.
 - `export.rs` encodes PNGs, stages exports and publishes them without overwriting
-  existing files. `src/exports.ts` formats batch results for Activity.
-- `window.rs`: event-driven, in-memory picker geometry; bounded restore from a
-  separate preference file, written on close/hide and normal quit. No screenshot paths
-  or operations change.
+  existing files. `src/exports.ts` formats batch counts, errors and saved paths.
+  `activity.ts` keeps the latest result and unresolved errors by operation
+  in memory. An unrelated success leaves failed batches available for recovery.
+- `window.rs` bounds picker geometry to the monitor work area. The existing
+  main-only `desktop_view` command accepts an optional count (1–10) and named
+  panel together. Rust computes the size without accepting webview coordinates
+  or dimensions. Setup, Settings and Activity borrow the window temporarily.
+  Only normal picker geometry goes to `picker-window.json` on hide or quit.
+  Its optional display scale disambiguates overlapping physical coordinates
+  on mixed-density Macs. Older files use the first matching work area.
 
 The main window can request capture, slot views/thumbnails, Clear/count changes,
 exports, configuration, and drag. Overlay windows receive only activation events,
@@ -120,10 +130,10 @@ First-run setup offers Pictures or a native folder picker. Rust creates, syncs
 and deletes a test file before storing the canonical path. Changing the folder
 in Settings leaves earlier exports in place.
 Opening internal storage does not resolve Pictures, which can itself be on a
-disconnected drive. After setup, Store in Slot checks the saved preference
+disconnected drive. After setup, Capture to slot checks the saved preference
 and internal manifest without accessing the destination.
 
-Save to Device checks the folder before selection and again when writing.
+Capture to file checks the folder before selection and again when writing.
 Toolbar Save checks it before starting the batch and for each write. Both
 require an existing directory at the configured canonical path outside managed
 storage. A missing folder, regular file or redirected path fails without
@@ -236,6 +246,10 @@ contains validated occupied-slot PNG paths; a bounded thumbnail supplies the ico
 `DragMode::Copy` maps to NSDragOperationCopy / DROPEFFECT_COPY. Only the OS file
 transfer mechanism is used; there are no system clipboard Copy/Paste operations.
 Cancellation/rejection/error is reported and sources remain internal.
+The frontend waits for seven logical pixels of movement before starting a
+drag. It suppresses any trailing pointer click. The Rust callback returns
+true only for `DragResult::Dropped`, which retires the hint in the running
+picker. Cancellation and errors leave it eligible to appear again.
 
 On Windows, drag 2.2 converts verbatim paths for the shell and returns
 `InvalidShellPath` if a file cannot be resolved to a shell item. Rust reports
@@ -262,22 +276,20 @@ atomic replacement and private staging files, already present transitively. No n
 npm runtime package is needed; arboard and its unused clipboard dependencies are
 removed.
 
-Task 003B.4 finalizes the user-approved Liquid Glass Regular material. Before native
-window creation, the macOS-only block in `lib.rs` overrides the main window's
-Tauri `WindowEffectsConfig` in both debug and release: `LiquidGlassRegular`, then
-`HudWindow` fallback, active HUD state, radius 12, and RGBA(20,24,32,28) native tint.
+Before native window creation, the macOS-only block in `lib.rs` overrides the main
+window's Tauri `WindowEffectsConfig` in both debug and release. It requests
+`LiquidGlassRegular`, then `HudWindow` fallback, active HUD state, radius 22
+and RGBA(20,24,32,28) native tint.
 Tauri 2.13.1 applies Regular on macOS 26+ and falls back to HUD on older macOS
 (the HUD material requires 10.14+). `state` does not affect Liquid Glass;
 interactive glass is not enabled. This uses the already-locked transitive
 window-vibrancy 0.8.1 integration, without new libraries or effect IPC permissions.
-The shared configuration and opaque charcoal/navy CSS tint remain unchanged on
-Windows, which requests Acrylic. Only the macOS shell gets the approved lighter
-CSS tint; screenshot images remain unfiltered. The macOS theme stays dark,
-titlebar stays overlay/hidden-title, and native shadows/resize limits are unchanged.
-Native materials respond to Reduce Transparency; CSS additionally uses an opaque
-surface when WebKit reports `prefers-reduced-transparency`. No polling is added.
-The development selector, synthetic previews, temporary commands and grants, and
-separate evaluation document are removed. No screenshot-storage migration occurs.
+Windows requests Acrylic. Both platforms use the same light and dark CSS surfaces
+with unfiltered images and no extra blur. The system controls native materials.
+CSS uses opaque colors when the webview reports reduced transparency, increased
+contrast or forced colors. On macOS a transparent native title bar with hidden
+title reserves space for the traffic lights above the previews. Windows retains
+its native frame. No polling, material preference or storage migration is needed.
 
 In Tauri 2.13.1, the retained `macos-private-api` flag remains a no-op (since
 [Tauri 2.12.1](https://v2.tauri.app/release/tauri/v2.12.1/)). Wry 0.58.2 still uses
