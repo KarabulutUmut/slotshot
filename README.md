@@ -8,28 +8,30 @@ updater or downloadable release.
 
 ## Current application
 
-- **Store in Slot:** capture a region first, then click any numbered slot in the
-  existing picker’s **Choose a slot** mode. One click immediately replaces an
-  occupied slot without confirmation. Keys 1–9 choose slots; 0 chooses slot 10.
-  Escape before selection or before choosing a destination cancels without changes.
-- **Persistent picker:** 1–10 slots (default 5), full-resolution PNGs and bounded
-  thumbnails in OS application data. Restart restores assignments and settings.
-- **Native file drag:** click to select, Shift for a range, Cmd on macOS / Ctrl on
-  Windows to toggle individuals. Drag an occupied thumbnail to offer all selected
-  occupied PNGs together with copy semantics. Empty slots offer no files.
-- **Independent exports:** choose Pictures or another existing folder on first
-  run. After setup, **Store in Slot** works even with the export drive offline.
-  **Save to Device** writes a new capture to the chosen folder. Toolbar **Save**
-  exports each selected screenshot separately. If the folder becomes unavailable,
-  reconnect the drive or choose another folder in Settings, then retry.
-- **Clear / slot count:** permanently delete affected internal PNGs and thumbnails.
-  Count reductions involving occupied slots require confirmation. Exported files
-  survive replacement, Clear, and count reduction. Cleanup errors remain visible
-  and can be retried with Reload in Activity details or restart.
-- A compact, dark, resizable Template 1 picker with numbered thumbnails and blue
-  selection. Thumbnail sizes and wrapping respond to both window dimensions;
-  close/hide and normal quit remember window size/position. Settings opens as a compact dialog. Tab, arrow keys, Home/End, Space/Enter, and modifier selection provide
-  basic keyboard access. Open Slotshot normally to open the picker.
+The Shelf follows the system light or dark appearance. It opens at 592 × 146
+logical pixels of content with five slots. Resize it in either direction.
+Slotshot remembers the normal picker size and position on hide or quit.
+On first run, choose Pictures or another existing folder for exports.
+
+- **Capture to slot** starts region selection. Then choose a numbered slot.
+  A plus marks an empty destination. **Replace** overwrites an occupied slot
+  immediately. Use keys 1–9 and 0 for slot 10, or arrows and Enter/Space.
+  Escape cancels either step. After setup this works with the export drive offline.
+- **Capture to file** saves a new region directly to the chosen folder.
+  **Save** in the selection toolbar exports the selected originals as separate
+  PNGs. For a partial save, check Activity for completed files and failed slots.
+  Reconnect an unavailable drive or change folders in Settings, then retry
+  only the failed slots.
+- Drag a thumbnail directly to another app. To offer several files together,
+  click to select, Shift-click for a range, and Cmd-click on macOS or Ctrl-click
+  on Windows to toggle individual screenshots. Drag any selected image.
+  The originals stay in Slotshot. Escape or **Deselect** clears the selection.
+- **Settings** changes the folder and slot count (1–10). Click the folder name
+  to read its full path. The app keeps full-resolution PNGs and bounded previews
+  in OS application data across restarts. Clearing screenshots and removing
+  occupied slots require confirmation and permanently delete their PNGs and
+  previews. Separate exports survive. Use **Reload** in Activity to retry
+  preview failures or cleanup.
 
 There are no Copy/Paste controls, system clipboard integration, standard paste
 shortcut interception, thumbnail context menus, or reordering. Editing, release signing, and distribution remain out of scope.
@@ -40,15 +42,15 @@ and [approved design](docs/DESIGN.md).
 
 Slotshot registers these conservative initial shortcuts independently in Rust:
 
-| Action           | macOS                  | Windows          |
-| ---------------- | ---------------------- | ---------------- |
-| Store in Slot    | Control+Option+Shift+1 | Ctrl+Alt+Shift+1 |
-| Save to Device   | Control+Option+Shift+2 | Ctrl+Alt+Shift+2 |
-| Show/Hide Picker | Control+Option+Shift+3 | Ctrl+Alt+Shift+3 |
+| Action              | macOS                  | Windows          |
+| ------------------- | ---------------------- | ---------------- |
+| Capture to slot     | Control+Option+Shift+1 | Ctrl+Alt+Shift+1 |
+| Capture to file     | Control+Option+Shift+2 | Ctrl+Alt+Shift+2 |
+| Show or hide picker | Control+Option+Shift+3 | Ctrl+Alt+Shift+3 |
 
-Open Settings → Shortcuts, click an assignment, and press a combination. Escape
-or Cancel recording abandons recording; Off disables that action. Reset shortcuts
-restores all three defaults together. Changes persist across restarts. Use at least
+Open Settings → Shortcuts, click a keycap and press a combination. Escape
+cancels recording. Use the switch to disable an action. **Reset** restores
+all three defaults together. Changes persist across restarts. Use at least
 two modifiers including Control or Command with a letter, number, or function key.
 Standard editing/quit keys and known OS screenshot/session combinations are rejected;
 Windows-key combinations are reserved on Windows. Keys refer to physical positions,
@@ -68,7 +70,7 @@ guaranteed available on every machine. Release and press again after changing a 
 The macOS menu bar has a monochrome template icon that follows system appearance;
 click it for the minimal native menu. On Windows, left click the notification icon
 to open the picker and right click for its menu. Both menus offer Open Slotshot,
-Store in Slot, Save to Device, Settings, and Quit Slotshot, with shortcut labels.
+Capture to slot, Capture to file, Settings, and Quit Slotshot, with shortcut labels.
 Closing the picker hides it; shortcuts and the tray remain active. Explicit Quit
 (and Cmd+Q on macOS) exits. Minimize remains native. Dock/taskbar behavior is retained.
 A normal launch shows the picker; reopening focuses the existing instance without
@@ -76,8 +78,8 @@ reloading slots. An explicit `--background` launch starts with the picker hidden
 No launch-at-login behavior is installed.
 
 Shortcut, tray, and button captures share the same capture-first workflow, even
-when every slot is occupied. Store reveals the existing picker for destination
-selection, then selects the committed slot. Save to Device changes no slot and
+when every slot is occupied. Capture to slot reveals the picker for destination
+selection, then selects the committed slot. Capture to file changes no slot and
 remains hidden when started hidden. Escape/failure restores the previous visible,
 hidden, or minimized state. All entry points share an operation lease and storage
 revision validation. Repeated actions cannot queue captures or commit a destination
@@ -118,13 +120,11 @@ the private API use. Mac App Store distribution needs a separate API audit and
 potential transparency changes. Windows uses Acrylic where supported; appearance
 depends on OS and accessibility settings. Window controls and resizing stay native.
 
-Task 003B.4 finalizes the user-approved **Liquid Glass Regular** material on
-macOS 26+, using Tauri's built-in effects, a subtle dark native tint, and a light
-charcoal CSS tint. Older macOS versions request HUD vibrancy; Windows keeps its
-existing Acrylic appearance. Reduce Transparency is respected by native materials
-and an opaque CSS fallback where the media query is supported. The temporary
-material selector, synthetic previews, and their commands/permissions are removed;
-the picker always displays real stored thumbnails. No new dependencies are needed.
+The Shelf requests **Liquid Glass Regular** on macOS 26+, HUD vibrancy on
+earlier macOS versions and Acrylic on Windows. The system controls native
+transparency. The Shelf also uses an opaque surface where the webview reports
+reduced transparency or increased contrast. See the [design notes](docs/DESIGN.md)
+for sizing, keyboard behavior and native limitations.
 
 Task 003B.4 validation on macOS 26.6.2: the canonical app rebuilt with the same
 Apple Development identity and passed strict signature verification. A real
@@ -295,7 +295,7 @@ executable shown in the error. Use this one-time recovery for the old grant:
    Cmd+Shift+G lets you enter that exact path. Enable its screen recording switch;
    do not select a bundle from `src-tauri/target`, a backup, or the raw executable.
    If macOS requires authentication, complete it yourself.
-4. Reopen that exact app and retry **Store in Slot** into an empty slot. Fully
+4. Reopen that exact app and retry **Capture to slot** into an empty slot. Fully
    quit/reopen again if macOS requests it. On a clean account, the capture request
    may first offer to open System Settings; authorize the same canonical app.
 
@@ -402,9 +402,15 @@ session used synthetic files without Screen Recording access. Real region
 capture, physical drag transfers and global shortcut delivery remain unverified
 on that build. Earlier measurements above refer to earlier builds.
 
-Repeat the following checks on macOS and Windows with disposable data before
-adopting the app. Record the OS, hardware, displays and receiving app versions.
+Use disposable data on the MacBook first, then repeat the checks in one Windows
+session including the GDI measurements below. Record the OS, hardware, displays
+and receiving app versions. Earlier native results do not validate the Shelf.
 
+- In both appearances, inspect the five-slot Shelf, destination targets,
+  selections and Settings. Check native movement and resizing, contrast over
+  busy backgrounds, reduced transparency and motion, and the close control.
+  Verify Settings fits or scrolls, shows long paths, returns focus and restores
+  the picker size. Check 1, 5 and 10 slots, a custom resize and a missing display.
 - Start normally and with `--background`. Check focus, a second launch, hiding
   the picker, tray actions, Quit, immediate relaunch and shortcut release.
   Test all three shortcuts from another app, reassignment, conflicts and Escape.
@@ -424,11 +430,11 @@ adopting the app. Record the OS, hardware, displays and receiving app versions.
 2. On first run, choose **Use Pictures** or **Choose Folder…**. Cancel the folder
    dialog once and verify setup stays open. Open Settings, change folder, and
    change the slot count from 5 to 10 and back while empty.
-3. Prepare non-private colored shapes/text in another window. Click **Store in
-   Slot**, drag a region and release, then click an empty slot in **Choose a slot**.
+3. Prepare non-private colored shapes/text in another window. Click **Capture to
+   slot**, drag a region and release, then click an empty slot in **Choose a slot**.
    On macOS, grant Screen Recording access to the test account's canonical
    app if requested. Inspect pixel dimensions, sharpness and focus restoration.
-4. Start Store again with every slot occupied. Escape during region selection,
+4. Start **Capture to slot** with every slot occupied. Escape during region selection,
    then repeat and Escape during destination selection; existing files must remain.
    Repeat using Cancel. Complete capture and click an occupied disposable test slot
    once: no confirmation or second click. Verify its previous PNG/thumbnail are
@@ -436,18 +442,22 @@ adopting the app. Record the OS, hardware, displays and receiving app versions.
 5. Populate slots 2 and 5. Test plain click, Shift ranges in both directions,
    individual toggles (Cmd on macOS, Ctrl on Windows), dragging an already
    selected group, and keyboard access.
-   Resize narrow/wide; verify every configured slot and both toolbar buttons remain
-   accessible. No thumbnail context menu or reordering should appear.
+   Resize narrow and wide. Check that the previews stay in place as the toolbar
+   changes, that Tab and the arrow keys reach each slot and action, and that
+   Escape cancels only the innermost interaction. Check that context menus
+   and reordering remain unavailable.
 6. Save selected slots twice. Open the PNGs in a local image viewer and check
    content, sharpness, colors, dimensions and distinct filenames. Capture with
-   Save to Device and confirm an independent export without populating a slot.
+   **Capture to file** and confirm an independent export without populating a slot.
    Repeat from the tray and shortcuts with the picker hidden or minimized.
    Check focus and visibility after a successful capture and after Escape.
-7. Drag one synthetic screenshot, then a group, to Finder or Explorer and a
-   second local file receiver. Verify file count, PNG contents and dimensions.
-   Cancel with Escape and try a rejected destination. Internal sources must
-   remain intact. Check that Clear, replacement and resizing the slot count
-   are blocked during a drag and work again afterward. Retry the drag.
+7. Cancel a drag and try a rejected target. Deselect and check that the first-use
+   hint returns when there is room. Drag one synthetic screenshot, then a group,
+   to Finder or Explorer and a second local file receiver. Verify file count,
+   PNG contents and dimensions. Only a successful drop should retire the hint
+   for the session. Internal sources must remain intact. Check that Clear,
+   replacement and slot count changes are blocked during a drag and work again
+   afterward. Retry the drag.
    Track ChatGPT desktop as a separate receiver check. Leave it pending if
    testing would send or upload a file.
 8. Reduce the count to 3 while slot 5 is occupied. Cancel first: count and files
@@ -463,8 +473,8 @@ adopting the app. Record the OS, hardware, displays and receiving app versions.
     capture should be 200 pixels. Inspect for clipping or captured overlay UI.
     Reconfigure displays only between captures. Check recovery after closing an overlay.
 11. In the disposable account, disconnect the export drive before launch and
-    during a Save to Device selection. Test Store from the picker, tray and
-    shortcut. Verify that both save actions give recovery guidance, keep the
+    during a **Capture to file** selection. Test **Capture to slot** from the
+    picker, tray and shortcut. Verify that both save actions give recovery guidance, keep the
     configured path and work after reconnection or a folder change. Try mixed
     and failed batches, write errors, interruption and cleanup retry. Check
     Activity, existing files and selection. No partial file should have a final
