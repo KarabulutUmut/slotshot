@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   crossedDragThreshold,
+  destinationHint,
   selectSlot,
   destinationSlot,
 } from "../src/selection.ts";
@@ -51,6 +52,10 @@ test("range without an anchor selects one slot; ranges include empty positions",
 });
 
 test("destination keys respect configured count and 0 selects slot 10", () => {
+  assert.equal(destinationHint(1), "Press 1");
+  assert.equal(destinationHint(5), "Press 1–5");
+  assert.equal(destinationHint(9), "Press 1–9");
+  assert.equal(destinationHint(10), "Press 1–9 · 0 for 10");
   for (let count = 1; count <= 10; count++) {
     for (let id = 1; id <= 10; id++) {
       assert.equal(

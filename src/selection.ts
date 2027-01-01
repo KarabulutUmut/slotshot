@@ -51,3 +51,8 @@ export function destinationSlot(key: string, count: number): number | null {
   const id = key === "0" ? 10 : Number(key);
   return id <= count ? id : null;
 }
+
+export function destinationHint(count: number) {
+  if (count === 1) return "Press 1";
+  return count === 10 ? "Press 1–9 · 0 for 10" : `Press 1–${count}`;
+}
