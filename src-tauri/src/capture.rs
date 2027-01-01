@@ -14,6 +14,10 @@ use std::{
     },
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+#[cfg(any(windows, test))]
+mod windows_capture;
+
 pub(crate) const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Deserialize)]
@@ -173,7 +177,7 @@ fn acquire(
     if Display::read(&monitor)? != *display {
         return Err("Display geometry changed during selection. Retry capture.".into());
     }
-    // XCap takes desktop points on macOS and physical monitor pixels on Windows.
+    // Selection uses desktop points on macOS and physical monitor pixels on Windows.
     let region = selection.pixels(display.width, display.height)?;
     let scale = if cfg!(target_os = "macos") {
         display.scale
@@ -184,6 +188,9 @@ fn acquire(
     if pixels > MAX_PIXELS as f64 {
         return Err("Selected region exceeds the 64 megapixel memory limit.".into());
     }
+    #[cfg(windows)]
+    let image = windows_capture::capture(display, region)?;
+    #[cfg(not(windows))]
     let image = monitor.capture_region(region.x, region.y, region.width, region.height)
         .map_err(|e| format!("Screen capture backend failed after the permission check passed: {e}. Retry capture."))?;
     timing.mark("screen_acquisition_completed");
