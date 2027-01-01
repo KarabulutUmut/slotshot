@@ -103,8 +103,9 @@ native testing. Changing only the export folder leaves slot storage shared.
 See [storage and recovery](docs/ARCHITECTURE.md#storage-and-recovery).
 
 Transparent region overlays appear over the live desktop before screen acquisition.
-On release, every overlay is hidden on the native UI thread, then XCap captures
-only the selected rectangle at native resolution. No screen images are cached.
+On release, the native UI thread hides every overlay. Slotshot then captures only
+the selected rectangle at native resolution using XCap on macOS and GDI on
+Windows. No screen images are cached.
 Regions stay on their originating display; content is sampled at release time. macOS requires
 Screen Recording permission. Multi-monitor/mixed-DPI fidelity, Windows runtime,
 and receiving-app drag compatibility require native testing; compilation alone
@@ -470,6 +471,20 @@ adopting the app. Record the OS, hardware, displays and receiving app versions.
     PNG name. Test permission denial only in the isolated account.
 12. Quit Slotshot when done. Confirm no duplicate processes or windows remain
     and no global shortcut is still active.
+
+### Windows capture checks in the same post-Stage 4 session
+
+- Capture a known color pattern with both destinations. Try odd widths, reversed
+  drags and edges on mixed-DPI displays, including one above or left of primary.
+  Compare the PNGs pixel by pixel with the expected crop. Check dimensions,
+  orientation, colors, alpha, clipping to one display and absence of overlays.
+- Repeat captures and cancellations. After a capture failure, check Activity,
+  unchanged slots and exports, and a successful retry without restarting.
+- Warm up both paths and let the picker settle. Record the Slotshot process's
+  [GetGuiResources](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getguiresources)
+  count with `GR_GDIOBJECTS`. Repeat equal batches of captures and cancellations,
+  returning to the same picker state and allowing the same settling time before
+  each reading. Record counts and batch sizes to check for sustained growth.
 
 ## Contributing and license
 

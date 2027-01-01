@@ -153,9 +153,9 @@ paths. Any failure marks the result **Needs attention**.
 
 ## Capture engine and limits
 
-XCap 0.9.8 provides one-shot snapshots; no recording service. Its macOS backend
-uses Core Graphics window-list capture, deprecated in favor of ScreenCaptureKit;
-future OS compatibility needs validation. macOS-only Core Graphics permission
+XCap 0.9.8 supplies monitor geometry on both platforms. On macOS it uses
+Core Graphics window-list capture, deprecated in favor of ScreenCaptureKit.
+Future OS compatibility needs validation. macOS-only Core Graphics permission
 checks and AppKit window levels are platform-gated. `image` handles PNG/cropping;
 `serde`/`serde_json` provide typed metadata/IPC; Tokio’s time feature bounds overlay
 initialization on Tauri’s existing runtime.
@@ -178,14 +178,26 @@ selection. There are no idle timers or retained screenshot buffers.
 
 On pointer release, all overlay hide operations complete on the native UI thread;
 visibility is checked before capture. Overlays also request content protection.
-A worker checks permission and revalidates the chosen monitor’s identity/geometry,
-then calls locked XCap 0.9.8 `capture_region`. macOS arguments are display-local
-points (XCap/Core Graphics returns native Retina pixels); Windows uses physical
-pixels and the existing GDI region path. Outward rounding preserves edges. Windows
+A worker checks permission and revalidates the chosen monitor’s identity/geometry.
+On macOS it calls XCap’s `capture_region` with display-local points and receives
+native Retina pixels. Windows adds the display’s signed desktop origin to the
+physical selection exactly once. Outward rounding preserves edges. Windows
 move/size remains in one main-thread callback, including DPI/bounds verification.
 Capture aborts if display geometry changes during selection. Regions cannot stitch
 across displays. One session supports at most 16 displays and one selected region
 of at most 64 megapixels; this bounds image sizes, not peak process memory.
+
+On Windows, XCap’s [default GDI monitor path](https://github.com/nashaofu/xcap/blob/v0.9.8/src/windows/gdi.rs)
+leaves the bitmap selected during readback and accepts short reads.
+[`windows_capture`](../src-tauri/src/capture/windows_capture.rs) handles this
+one read directly through the already locked `windows` crate. It restores the
+original bitmap in the memory device context (DC) even if `BitBlt` fails.
+Slotshot requires
+[`GetDIBits`](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getdibits)
+to return every top-down row before converting BGRA to RGBA. If restoration
+fails, it skips the read and only deletes the bitmap after destroying its DC.
+The screen DC stays on the same worker through release. A runtime leak has
+not been measured.
 
 Only that region is encoded, once. Save writes the encoded PNG independently.
 Store retains its RGBA/PNG in one Rust future, reveals **Choose a slot** in the
@@ -205,9 +217,9 @@ remain outside this cleanup.
 See [measured performance and native validation](CAPTURE_PERFORMANCE.md). Apple’s
 [SCScreenshotManager](https://developer.apple.com/documentation/screencapturekit/scscreenshotmanager)
 and `SCStreamConfiguration.sourceRect` offer a modern screenshot path, but do not
-address the measured preselection PNG bottleneck. Retaining XCap’s existing region
-API avoids new bindings, dependencies and a new minimum macOS version in this task;
-Core Graphics deprecation remains a future compatibility limitation.
+address the measured preselection PNG bottleneck. Retaining XCap’s existing macOS
+region API avoids raising the minimum macOS version. Core Graphics deprecation
+remains a future compatibility limitation.
 
 Reconfigure displays between captures. Mirroring, fullscreen Spaces, virtual desktops,
 HDR/profiles, protected content, remote desktops, rotated/mixed-DPI displays, and
