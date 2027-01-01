@@ -14,22 +14,21 @@
       {
         "label": "main",
         "title": "Slotshot",
-        "width": 660,
-        "height": 252,
-        "minWidth": 400,
-        "minHeight": 200,
+        "width": 592,
+        "height": 146,
+        "minWidth": 320,
+        "minHeight": 128,
         "resizable": true,
-        "theme": "Dark",
         "backgroundColor": "#00000000",
         "transparent": true,
         "windowEffects": {
           "effects": ["hudWindow", "acrylic"],
           "state": "active",
-          "radius": 12
+          "radius": 22
         },
         "maxWidth": 1280,
         "maxHeight": 720,
-        "titleBarStyle": "Overlay",
+        "titleBarStyle": "Transparent",
         "hiddenTitle": true
       }
     ],

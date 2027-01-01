@@ -38,7 +38,7 @@ pub fn run() {
                     .effect(Effect::LiquidGlassRegular)
                     .effect(Effect::HudWindow)
                     .state(EffectState::Active)
-                    .radius(12.0)
+                    .radius(22.0)
                     .color(Color(20, 24, 32, 28))
                     .build(),
             );
